@@ -158,6 +158,7 @@ class HomeViewModelTest {
             assertEquals(4, stats.todayChapters)
             assertEquals(10, stats.todayMinutes)
             assertEquals(3, stats.currentStreak)
+            assertEquals(5, stats.totalChaptersRead)
             assertEquals(listOf(0, 0, 0, 0, 2, 0, 4), stats.weeklyChapters)
 
             // Reactive emission
@@ -168,6 +169,7 @@ class HomeViewModelTest {
             advanceUntilIdle()
 
             assertEquals(9, viewModel.readingStats.value.todayChapters)
+            assertEquals(5, viewModel.readingStats.value.totalChaptersRead)
             assertEquals(20, viewModel.readingStats.value.todayMinutes)
             assertEquals(
                 9,

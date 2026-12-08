@@ -46,6 +46,7 @@ class TtsManager
         private var isBinding = false
         private var pendingContent: Pair<String, String>? = null // text, chapterTitle
         private var pendingAutoAdvanceContent: Pair<String, String>? = null
+        private var pendingPausedContent: Pair<String, String>? = null
         private var pendingSpeed: Float? = null
         private var pendingPitch: Float? = null
         private var pendingVoice: String? = null
@@ -114,6 +115,10 @@ class TtsManager
                         svc.setContentForAutoAdvance(text, title)
                         pendingAutoAdvanceContent = null
                     }
+                    pendingPausedContent?.let { (text, title) ->
+                        svc.setContentPaused(text, title)
+                        pendingPausedContent = null
+                    }
                     pendingSeekParagraphIndex?.let { idx ->
                         svc.seekToParagraph(idx)
                         pendingSeekParagraphIndex = null
@@ -157,6 +162,7 @@ class TtsManager
                 service?.setContent(text, chapterTitle)
             } else {
                 pendingAutoAdvanceContent = null
+                pendingPausedContent = null
                 pendingContent = text to chapterTitle
             }
         }
@@ -169,8 +175,35 @@ class TtsManager
                 service?.setContentForAutoAdvance(text, chapterTitle)
             } else {
                 pendingContent = null
+                pendingPausedContent = null
                 pendingAutoAdvanceContent = text to chapterTitle
                 ensureServiceStartedAndBound()
+            }
+        }
+
+        fun setContentPaused(
+            text: String,
+            chapterTitle: String = "",
+        ) {
+            if (isBound && service != null) {
+                service?.setContentPaused(text, chapterTitle)
+            } else {
+                pendingContent = null
+                pendingAutoAdvanceContent = null
+                pendingPausedContent = text to chapterTitle
+            }
+        }
+
+        fun updateContentPreservingState(
+            text: String,
+            chapterTitle: String = "",
+            targetIndex: Int,
+        ) {
+            if (isBound && service != null) {
+                service?.updateContentPreservingState(text, chapterTitle, targetIndex)
+            } else {
+                pendingContent = text to chapterTitle
+                pendingSeekParagraphIndex = targetIndex
             }
         }
 
@@ -266,6 +299,7 @@ class TtsManager
         }
 
         fun setVoice(voiceName: String) {
+            _state.value = _state.value.copy(currentVoiceName = voiceName)
             val svc = service
             if (isBound && svc != null) {
                 svc.setVoice(voiceName)

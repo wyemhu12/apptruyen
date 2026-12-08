@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.personal.apptruyen.ui.components.TextReplacementSummarySection
 import com.personal.apptruyen.ui.theme.*
+import com.personal.apptruyen.util.StoryTtsEndSkipConfig
 import com.personal.apptruyen.util.TextReplacementItem
 import kotlinx.collections.immutable.ImmutableList
 
@@ -37,12 +38,23 @@ internal fun ReaderSettingsPanel(
     autoScrollEnabled: Boolean,
     autoScrollSpeed: Int,
     pokemonLookupEnabled: Boolean = true,
+    ttsSkipAuthorNoteEnabled: Boolean = true,
+    storyTtsEndSkipConfig: StoryTtsEndSkipConfig = StoryTtsEndSkipConfig(),
+    ttsSkippedParagraphCount: Int = 0,
+    availableVoices: List<String> = emptyList(),
+    selectedVoiceName: String = "",
+    onSelectTtsVoice: (String) -> Unit = {},
     onFontSizeChange: (Float) -> Unit,
     onThemeChange: (ReaderViewModel.ReaderTheme) -> Unit,
     onToggleCopyMode: () -> Unit,
     onToggleTextReplacement: () -> Unit,
     onToggleAutoFormat: () -> Unit,
     onTogglePokemonLookup: () -> Unit = {},
+    onToggleTtsSkipAuthorNote: () -> Unit = {},
+    onToggleStoryTtsEndSkip: () -> Unit = {},
+    onSetStoryTtsSkipLastParagraphs: (Int) -> Unit = {},
+    onAddStoryTtsCustomMarker: (String) -> Unit = {},
+    onRemoveStoryTtsCustomMarker: (String) -> Unit = {},
     onLineSpacingChange: (Float) -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onFontFamilyChange: (ReaderViewModel.ReaderFontFamily) -> Unit,
@@ -413,6 +425,66 @@ internal fun ReaderSettingsPanel(
                 )
             }
 
+            // TTS Voice Picker (UX-1)
+            var voiceMenuExpanded by remember { mutableStateOf(false) }
+            val currentVoiceLabel =
+                if (selectedVoiceName.isBlank()) {
+                    "Mặc định hệ thống"
+                } else {
+                    selectedVoiceName
+                }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("Giọng đọc tiếng Việt (TTS)", style = MaterialTheme.typography.labelLarge)
+                Spacer(modifier = Modifier.height(6.dp))
+                ExposedDropdownMenuBox(
+                    expanded = voiceMenuExpanded,
+                    onExpandedChange = { voiceMenuExpanded = !voiceMenuExpanded },
+                ) {
+                    OutlinedTextField(
+                        value = currentVoiceLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        trailingIcon = {
+                            ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceMenuExpanded)
+                        },
+                        modifier =
+                            Modifier
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = voiceMenuExpanded,
+                        onDismissRequest = { voiceMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Mặc định hệ thống") },
+                            onClick = {
+                                onSelectTtsVoice("")
+                                voiceMenuExpanded = false
+                            },
+                        )
+                        availableVoices.forEach { voiceName ->
+                            DropdownMenuItem(
+                                text = { Text(voiceName) },
+                                onClick = {
+                                    onSelectTtsVoice(voiceName)
+                                    voiceMenuExpanded = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // TTS skip author note at end of chapter toggle
+            TtsAuthorNoteSkipToggleRow(
+                enabled = ttsSkipAuthorNoteEnabled,
+                skippedParagraphCount = ttsSkippedParagraphCount,
+                onToggle = onToggleTtsSkipAuthorNote,
+            )
+
             // ═══════ Tự cuộn ═══════
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 4.dp),
@@ -530,6 +602,15 @@ internal fun ReaderSettingsPanel(
                     )
                 }
             }
+
+            // ═══════ Section 4: Bỏ qua cuối chương (TTS) riêng cho truyện ═══════
+            StoryTtsAuthorNoteSkipSection(
+                config = storyTtsEndSkipConfig,
+                onToggleEnabled = onToggleStoryTtsEndSkip,
+                onSkipLastParagraphsChange = onSetStoryTtsSkipLastParagraphs,
+                onAddCustomMarker = onAddStoryTtsCustomMarker,
+                onRemoveCustomMarker = onRemoveStoryTtsCustomMarker,
+            )
         }
     }
 }

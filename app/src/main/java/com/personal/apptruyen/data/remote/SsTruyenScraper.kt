@@ -786,6 +786,7 @@ class SsTruyenScraper
                     try {
                         fetchDocumentWithRetry("$baseUrl/danh-sach/bo-loc")
                     } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                         fetchDocumentWithRetry(baseUrl)
                     }
                 val genres = mutableListOf<Genre>()

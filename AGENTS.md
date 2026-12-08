@@ -1,37 +1,18 @@
-# AGENTS.md — AppTruyen Project Context
+# AppTruyen — Agent Contract
 
-Đây là ứng dụng Android cá nhân đọc và nghe truyện chữ (TTS), tự động gộp dữ liệu từ 3 nguồn hoạt động (Tàng Thư Viện, SsTruyện, Wikidich), viết bằng Kotlin.
+AppTruyen (`com.personal.apptruyen`) is a personal offline-first Android novel reader and TTS audio app (Kotlin `2.4.21`, Jetpack Compose BOM `2026.05.01`, Material 3, Room 3.0 `androidx.room3:3.0.3` + `BundledSQLiteDriver`, Hilt `2.60.1`, OkHttp `5.3.2` + Jsoup `1.22.2`, Coil `3.4.0`, Media3 `1.11.1`, `minSdk 26` / `compileSdk 36` / `targetSdk 36`, 2 active sources: **SsTruyện** `sstruyen.pics` and **Wikidich** `wikicv.org`).
 
-## Quy tắc quan trọng
+## Core Invariants
+1. **100% Vietnamese UI:** Every user-facing string (titles, buttons, Snackbars, Dialogs, errors, `contentDescription`) MUST be in Vietnamese; never expose raw English exceptions.
+2. **Governance:** Follow [.agents/README.md](.agents/README.md) and `.agents/rules/00`–`06` (`@planner` → `verify-plan.mjs` → `@reviewer` → Independent Critic Pass when required → `[PLAN_APPROVED]`).
+3. **Architecture & Stack:** Clean Architecture + MVVM (MVI for `ReaderScreen`), Jetpack Compose only (no XML layouts), Hilt DI, Coroutines + Flow, Room 3.0, OkHttp + Jsoup (no Retrofit for scraping).
+4. **Git Read-Only:** NEVER run mutating `git` commands (`init`, `add`, `commit`, `push`, `reset`, `rebase`, `checkout`, `merge`, `stash`).
+5. **No `!!` / No `GlobalScope` / No `runBlocking` in `src/main` / No silent `catch` / Always rethrow `CancellationException`.**
 
-1. **UI 100% tiếng Việt** — Mọi text hiện cho user phải bằng tiếng Việt
-2. **Architecture** — Clean Architecture + MVVM (riêng ReaderScreen dùng MVI). Luồng: Screen → ViewModel → Repository → (Scraper | Room)
-3. **Jetpack Compose + Material 3** — Không dùng XML layout
-4. **Coroutines + Flow** — Không dùng callbacks hay RxJava
-5. **Dependency Injection** — Dagger Hilt (KHÔNG dùng Koin hay manual DI)
+## Required Reading
+- [docs/architecture.md](docs/architecture.md) · [docs/progress.md](docs/progress.md) · [docs/changelog.md](docs/changelog.md)
+- [docs/scraping.md](docs/scraping.md) · [docs/contributing.md](docs/contributing.md) · [docs/lessons-learned.md](docs/lessons-learned.md) · [docs/plans/README.md](docs/plans/README.md)
 
-## Tài liệu bắt buộc đọc trước khi thay đổi code
-
-| File | Khi nào đọc |
-|---|---|
-| `docs/architecture.md` | Khi cần hiểu cấu trúc project |
-| `docs/progress.md` | Khi cần biết tính năng nào đã/chưa làm |
-| `docs/changelog.md` | Khi cần biết lịch sử thay đổi |
-| `docs/scraping.md` | Khi sửa hoặc thêm các Scraper |
-| `docs/contributing.md` | Khi thêm tính năng mới |
-| `docs/lessons-learned.md` | Trước khi lập kế hoạch hoặc sửa bug |
-| `docs/plans/` | Kế hoạch triển khai (template trong `docs/plans/README.md`) |
-
-## Hệ thống quản trị agent (`.agents/`)
-
-Adopt từ Project AURORA và Vikini. Tổng quan: `.agents/README.md`.
-
-- **Rules**: `.agents/rules/00-core.md` … `06-docs.md` (core, coding, quality, UI, scraping, plan-review, docs)
-- **Quy trình**: task không tầm thường đi theo `@planner` → Lead Reviewer (Claude CLI `.agents/scripts/run-claude.ps1`, dự phòng `@reviewer`) → `[PLAN_APPROVED]` → triển khai. Xem `.agents/rules/05-plan-review.md`
-- **Subagents**: `.agents/agents/planner`, `reviewer`, `qa` (`@qa` chỉ chạy khi User gọi)
-- **Code Freeze Guard**: hook `.agents/hooks.json` khóa code cho đến khi plan được duyệt, luôn hỏi khi sửa file nhạy cảm
-- **Skills nội bộ**: `.agents/skills/apptruyen-{debug,audit,investigate,simplify}/SKILL.md` (cùng các skills chuyên biệt Android trong `.agents/skills/`)
-
-## Tài liệu bắt buộc cập nhật sau khi thay đổi code
-
-Xem chi tiết trong quy tắc `.agents/rules/06-docs.md`.
+## Mandatory Verification Commands
+- **Governance:** `node --test .agents/scripts/*.test.js; node scripts/verify-docs.mjs`
+- **Android (Windows PowerShell 5.1):** `.\gradlew.bat ktlintCheck; .\gradlew.bat :app:lint; .\gradlew.bat testDebugUnitTest; .\gradlew.bat assembleDebug`

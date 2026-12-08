@@ -1,6 +1,6 @@
 # Kiến trúc & Cấu trúc dự án
 
-> **Cập nhật lần cuối:** 2026-10-30 14:05
+> **Cập nhật lần cuối:** 2026-12-08 16:55
 
 ## Tổng quan kiến trúc
 
@@ -111,12 +111,16 @@ app/src/main/
 ├── util/
 │   ├── TextReplacementHelper.kt # Thay chữ: DOTS_TO_REMOVE + TextReplacementItem (caseSensitive) + custom JSON
 │   ├── TextFormatHelper.kt      # Tự động format chương truyện (dấu câu, ngắt đoạn)
+│   ├── TtsAuthorNoteSkipHelper.kt # Lọc bỏ lời tác giả / phần cảm ơn cuối chương cho TTS (Hướng 1 + Hướng 2: StoryTtsEndSkipConfig + JSON)
 │   ├── PokemonLookupHelper.kt   # Trie Longest-Match-First nhận diện tên Pokémon + từ điển Hán-Việt/đồng nhân
 │   └── CrashHandler.kt         # UncaughtExceptionHandler (catch Throwable + finally defaultHandler) → local crash log files
 ├── tts/
 │   ├── TtsManager.kt            # Service proxy (on-demand startService + pendingPlay/pendingSeekAndPlayIndex queue)
 │   ├── TtsService.kt            # Media3 MediaSessionService + DefaultMediaNotificationProvider + pendingSpeed
-│   ├── TtsPlayer.kt             # Media3 SimpleBasePlayer (8 commands + timeline MediaItem)
+│   ├── TtsPlayer.kt             # Media3 SimpleBasePlayer (10 commands + timeline MediaItem + PLAYBACK_TYPE_REMOTE pocket volume routing)
+│   ├── TtsPocketModePolicy.kt   # Pure Kotlin policy xác định isSessionActive, shouldEnablePocketMode & resolveDoublePressDownAction
+│   ├── TtsVolumeDoublePressController.kt # State machine nhấn đúp phím âm lượng khi tắt màn hình (debounce 450ms, holdGuard 80ms, chống giữ phím)
+│   ├── TtsHapticFeedbackHelper.kt # Rung phản hồi xúc giác nhẹ (EFFECT_CLICK) khi nhận diện nhấn đúp phím âm lượng
 │   ├── TtsPlaybackStateMachine.kt # State machine thuần Kotlin (auto-advance 10s timer, PausedDuringAutoAdvance, suppressNextPlay)
 │   └── TtsTextPreprocessor.kt   # Xử lý text trước khi gửi TTS
 ├── download/
@@ -142,13 +146,17 @@ app/src/main/
 │   │   ├── SearchViewModel.kt   # loginRequiredSources StateFlow, browseByFilterOnly, chống lặp loadMore
 │   │   └── SearchScreen.kt
 │   ├── detail/                  # Chi tiết truyện (hero header)
+│   │   ├── StoryDetailScreen.kt # HeroSection, ActionButtonsSection, DownloadProgressCard, DownloadRangeDialog, đảo chiều & tìm nhanh chương
+│   │   ├── StoryDetailViewModel.kt # StateFlow (DetailState + downloadedChapterCount + downloadedSummaryText)
+│   │   ├── DownloadedChaptersStatusBanner.kt # Thẻ trạng thái số chương đã tải dưới nút tải truyện
 │   │   └── DownloadNotificationHelper.kt # Tách notification logic ra khỏi VM
 │   ├── reader/                  # Đọc chương + TTS controls
 │   │   ├── ReaderScreen.kt      # Main reader composable (uses ReaderIntent MVI, LocalActivity)
 │   │   ├── ReaderViewModel.kt   # MVI: ReaderIntent → onIntent() → state
 │   │   ├── ReaderPokemonSupport.kt # ReaderParagraphItem (AnnotatedString + drawBehind gạch chân nét đứt) & PokemonLookupDialog
 │   │   ├── TtsControlBar.kt     # TTS playback controls + speed/pitch
-│   │   ├── ReaderSettingsPanel.kt # Font, theme, brightness, thay chữ, từ điển Pokémon, tự cuộn
+│   │   ├── ReaderSettingsPanel.kt # Font, theme, brightness, thay chữ, từ điển Pokémon, tự cuộn, bỏ qua lời tác giả TTS
+│   │   ├── TtsAuthorNoteSkipSection.kt # Công tắc tổng + badge số đoạn đã cắt + cấu hình cắt đuôi chương TTS riêng cho từng truyện
 │   │   ├── ChapterNavigation.kt # NextChapter + PrevChapter sections
 │   │   └── ChapterListPanel.kt  # Slide-in chapter list panel (safeDrawingPadding + search filter)
 │   ├── downloads/               # Quản lý tải (stats card + errorMessage Snackbar)
@@ -174,15 +182,18 @@ app/src/main/
 ### Governance & tài liệu (ngoài source)
 
 ```
-.agents/                         # Hệ thống đa tác tử (adopt từ AURORA/Vikini) — xem .agents/README.md
+.agents/                         # Hệ thống đa tác tử Gemini-Native MAS (chuẩn TaktWake) — xem .agents/README.md
 ├── rules/                       # 00-core, 01-coding, 02-quality, 03-ui, 04-scraping, 05-plan-review, 06-docs
-├── agents/                      # planner/, reviewer/ (+ allowlist, evidence-bar, mental-simulation), qa/
-├── workflows/                   # update-docs, debug, post-fix
-├── scripts/                     # code-freeze-guard.js (+ test node:test), run-claude.ps1, claude-reviewer-prompt.md
-├── hooks.json                   # PreToolUse → Code Freeze Guard
-└── skills/                      # Android skills chính thức
+├── agents/                      # planner/, reviewer/ (+ allowlist, evidence-bar, mental-simulation), qa/ (model: inherit)
+├── scripts/                     # Modular Code Freeze Guard: code-freeze-guard.js, guard-paths.js, command-policy.js, plan-scope.js + 5 bộ node:test
+├── hooks.json                   # PreToolUse (read/write/edit/run_command) → ../scripts/code-freeze-guard.mjs
+└── skills/                      # README.md + 4 skills nội bộ (apptruyen-audit/debug/investigate/simplify) + 19 Android skills chính thức
+scripts/
+├── code-freeze-guard.mjs        # ESM proxy gốc cho PreToolUse hook
+├── verify-plan.mjs              # Xác minh cấu trúc 10 H2 + CRITIC_REQUIRED yes/no
+└── verify-docs.mjs              # Kiểm tra ngân sách ký tự rules/agents, globs chuỗi và link POSIX khớp chữ hoa/thường
 docs/
-├── plans/                       # Implementation plans (Technical Plan + Audit History), README = index + template
+├── plans/                       # Implementation plans (10 H2 + Audit History), README = index + template
 ├── specs/                       # Spec/thiết kế
 ├── lessons-learned.md           # Bài học sau mỗi bug fix
 └── architecture.md, progress.md, changelog.md, scraping.md, contributing.md, ...
@@ -259,12 +270,14 @@ docs/
 14. **Toggle bars & Brightness**: Tap paragraph → toggleBarsVisibility() → AnimatedVisibility slide overlay bars in/out (cố định `contentPadding` `64.dp`/`140.dp` chống nhảy chữ); độ sáng màn hình (`rememberSaveable` + `DisposableEffect`) quản lý ở cấp gốc `ReaderScreen`
 15. **Reading Stats**: `LifecycleEventObserver` (`ON_RESUME`/`ON_PAUSE`) trên `ReaderScreen` + `ReaderVM.onCleared()` → `flushReadingSession()` ghi `recordReadingSession(durationMs)` (loại trừ thời gian tắt màn hình/background) và `recordChapterReadOnTransition()` trên cả 6 luồng chuyển chương
 16. **TTS Pitch/Voice**: SettingsVM → DataStore persist → ReaderVM loadDefaultSettings (`CompletableDeferred` đồng bộ trước `loadChapter` đầu tiên) → TtsManager.setPitch/setVoice
-20. **Auto-scroll**: ReaderSettingsPanel toggle → ReaderIntent.ToggleAutoScroll → LaunchedEffect loop animateScrollBy(speed*1.2f, 50ms) → tự động tắt khi chạm đáy chương (`!listState.canScrollForward`) hoặc pause on touch
+20. **Auto-scroll**: ReaderSettingsPanel toggle → ReaderIntent.ToggleAutoScroll → LaunchedEffect VSYNC `withFrameNanos` + `listState.dispatchRawDelta(pxPerSecond * dtSeconds)` (`pxPerSecond = autoScrollSpeed * 24f`) → tự động tắt khi chạm đáy chương (`!listState.canScrollForward`) hoặc nhường khi người dùng đang chạm kéo (`listState.isScrollInProgress`)
 21. **Backup/Restore**: SettingsScreen SAF → SettingsVM → BackupRepository.exportBackup(ZIP) / importBackup(ZIP) → metadata.json + chapters/{storyId}/{num}.txt
 17. **Cancel Download**: UI cancel button → DetailVM.cancelDownload() → Job.cancel() → ensureActive() in repository
 18. **Per-story Text Replacement & Raw Cache**: StoryDetailScreen / ReaderSettingsPanel (`TextReplacementSummarySection` + `TextReplacementDictionaryDialog` + `TextReplacementEditDialog`) → DetailVM / ReaderVM → `TextReplacementRepository` (`storyReplacementMutex`) → StoryDao → Room DB (`storyReplacementsEnabled` + `storyCustomReplacements` JSON với `caseSensitive: Boolean`) → `ReaderVM` giữ `contentCache` văn bản thô và chạy `processRawChapterContent` (`TextFormatHelper.formatChapter` + `TextReplacementHelper.applyAllReplacementItems` hỗ trợ `ignoreCase = !item.caseSensitive` + `splitIntoParagraphs`) trên `Dispatchers.Default`; bật/tắt format, thay chữ hoặc sửa `caseSensitive` gọi `reprocessCurrentChapter()` tức thì mà không tải lại mạng
 19. **Gửi sang tổng**: `TextReplacementDictionaryDialog` 🌐 → `ReaderVM.sendReplacementToGlobal(from, to, caseSensitive)` → `TextReplacementRepository` (`dataStore.edit` nguyên tử, thêm mới hoặc cập nhật `caseSensitive` tại chỗ) + cập nhật `customReplacements` trong bộ nhớ + `reprocessCurrentChapter()` + `Snackbar` tiếng Việt
 22. **Từ điển Pokémon khi đọc truyện**: `ReaderVM.refreshPokemonMatches(paragraphs, enabled)` → `PokemonRepository.findMatchesInParagraphs()` (lazy-load `assets/pokemon_pokedex.json` + Trie Longest-Match-First trên `Dispatchers.Default`, không đụng chuỗi gốc gửi sang TTS) → `paragraphPokemonMatches` → `ReaderParagraphItem` (render `AnnotatedString` + gạch chân nét đứt `drawBehind`) → chạm vào span tên Pokémon gửi `ReaderIntent.SelectPokemon` → mở `PokemonLookupDialog` (cuộn dọc `verticalScroll`, ảnh chính thức qua Coil 3, huy hiệu 18 hệ tiếng Việt, chuyển đổi hình thái & ngôn ngữ Hán-Việt / Việt / Trung / Anh)
+23. **Bỏ qua lời tác giả / phần cảm ơn cuối chương khi nghe TTS (Hướng 1 + Hướng 2)**: `SettingsScreen` / `ReaderSettingsPanel` (`TtsAuthorNoteSkipSection`) ↔ `SettingsDataStore` (`TTS_SKIP_AUTHOR_NOTE_ENABLED` mặc định `true` + `STORY_TTS_END_SKIP_CONFIGS` JSON lưu cấu hình riêng từng truyện `StoryTtsEndSkipConfig(enabled, skipLastParagraphs, customMarkers)`) → `ReaderVM.processRawChapterContent` gọi `TtsAuthorNoteSkipHelper.filterChapterForTts` trên `workDispatcher` (chỉ quét vùng đáy 25% cuối chương, min 3 max 12 đoạn, luôn giữ lại ít nhất `index == 0`; nhận diện 4 nhóm A1/A2/B/C/D kèm ràng buộc hậu tố `isValidTailSuffixFrom`, negative lookbehind trước `"cầu ..."`, ngữ cảnh đăng chương `<= 30` ký tự cho `"canh 1..5"`, guard lời thoại và neo nội dung `findRawSeparatorCutIndex` khi `autoFormatEnabled = true`) → `ReaderScreen` giữ nguyên 100% đoạn văn hiển thị (`state.paragraphs`), trong khi `TtsManager.setContent` / `setContentForAutoAdvance` chỉ nhận `processedChapter.ttsContent` đã cắt phần lời tác giả cuối chương; nếu người dùng nhấn giữ (`ttsSeekAndPlay`) vào đoạn đã bị cắt ở cuối màn hình, `ReaderVM` tự động nạp lại toàn bộ `state.content` (kèm cờ `isReloadingTtsForSeek` chống nhảy chương nhầm) và đọc ngay đoạn đó.
+24. **Điều khiển TTS bằng nhấn đúp phím âm lượng khi tắt màn hình bỏ túi (Pocket Mode)**: `SettingsScreen` ↔ `SettingsDataStore` (`TTS_VOLUME_DOUBLE_PRESS_ENABLED` mặc định `true`) → `TtsService.syncPlayerState()` / `screenStateReceiver` (`ACTION_SCREEN_OFF`, `ACTION_SCREEN_ON`) / `dataStore` collector gọi `refreshPocketMode()` → `TtsPocketModePolicy.shouldEnablePocketMode(isScreenOff, isFeatureEnabled, stateMachine.state)` → khi màn hình tắt và phiên nghe TTS đang hoạt động (`Playing`, `Paused`, `BufferingAutoAdvance`, `PausedDuringAutoAdvance`), `TtsPlayer` chuyển sang `DeviceInfo(PLAYBACK_TYPE_REMOTE)` + `COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS` để đón phím cứng Volume Up/Down về `TtsVolumeDoublePressController` (nhấn đúp Volume Up trong `450ms` + `holdGuardDelayMs = 80ms` → `skipNext()` + rung nhẹ `TtsHapticFeedbackHelper`; nhấn đúp Volume Down → `pause()` / `play()`; nhấn đơn 1 lần → tăng/giảm âm lượng `STREAM_MUSIC` sau `450ms`; nhấn giữ phím auto-repeat → `isHoldingBurst = true` chỉnh âm lượng liên tục từng nấc mà không nhảy chương và không sinh nấc âm lượng ma; khi màn hình bật sáng thì trả về `PLAYBACK_TYPE_LOCAL` 0ms delay).
 
 ## Dependencies chính
 

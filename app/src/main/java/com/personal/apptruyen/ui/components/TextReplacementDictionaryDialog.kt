@@ -235,6 +235,7 @@ fun TextReplacementDictionaryDialog(
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingTarget by remember { mutableStateOf<IndexedValue<TextReplacementItem>?>(null) }
+    var deletingTarget by remember { mutableStateOf<IndexedValue<TextReplacementItem>?>(null) }
 
     val filteredItems =
         remember(items, searchQuery) {
@@ -290,7 +291,7 @@ fun TextReplacementDictionaryDialog(
                         onSendToGlobal?.invoke(item.from, item.to, item.caseSensitive)
                     },
                     onRemove = { indexedItem ->
-                        onRemove(indexedItem.index, indexedItem.value)
+                        deletingTarget = indexedItem
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -319,6 +320,35 @@ fun TextReplacementDictionaryDialog(
                 editingTarget = null
             },
             onDismiss = { editingTarget = null },
+        )
+    }
+
+    deletingTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingTarget = null },
+            title = { Text("Xác nhận xóa từ thay thế") },
+            text = {
+                Text("Bạn có chắc chắn muốn xóa quy tắc thay thế \"${target.value.from}\" → \"${target.value.to}\" không?")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRemove(target.index, target.value)
+                        deletingTarget = null
+                    },
+                    colors =
+                        ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                ) {
+                    Text("Xóa")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingTarget = null }) {
+                    Text("Hủy")
+                }
+            },
         )
     }
 }

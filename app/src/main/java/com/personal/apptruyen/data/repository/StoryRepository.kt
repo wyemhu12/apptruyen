@@ -60,9 +60,14 @@ class StoryRepository
         private val transactionRunner: DatabaseTransactionRunner,
     ) : IStoryRepository {
         // ---- Genre cache (in-memory, 1-hour TTL, keyed by active source IDs) ----
-        private var cachedGenres: List<Genre>? = null
-        private var cachedGenreSourceIds: Set<String>? = null
-        private var cachedGenresTimestamp: Long = 0L
+        private data class GenreCacheSnapshot(
+            val genres: List<Genre>,
+            val sourceIds: Set<String>,
+            val timestamp: Long,
+        )
+
+        @Volatile
+        private var genreCache: GenreCacheSnapshot? = null
         private val genreCacheTtlMs = 60 * 60 * 1000L // 1 hour
 
         // Timeout per nguồn: tránh 1 nguồn chậm kéo chậm tất cả
@@ -231,6 +236,9 @@ class StoryRepository
             supervisorScope {
                 val allResults =
                     activeSources()
+                        .filter {
+                            circuitBreaker.getState(it.sourceId) != ScraperCircuitBreaker.State.OPEN
+                        }.ifEmpty { activeSources() }
                         .map { source ->
                             async {
                                 try {
@@ -263,11 +271,13 @@ class StoryRepository
                                             genreSlug,
                                             it.size,
                                         )
+                                        circuitBreaker.recordSuccess(source.sourceId)
                                         if (it.isNotEmpty()) {
                                             authRepository.clearLoginRequired(source.sourceId)
                                         }
                                     } ?: run {
                                         Timber.tag("StoryRepo").d("%s getStoriesByGenre timeout", source.sourceName)
+                                        circuitBreaker.recordFailure(source.sourceId)
                                         emptyList()
                                     }
                                 } catch (e: Exception) {
@@ -277,6 +287,7 @@ class StoryRepository
                                         authRepository.markLoginRequired(source.sourceId)
                                     } else {
                                         Timber.tag("StoryRepo").d(e, "%s getStoriesByGenre failed", source.sourceName)
+                                        circuitBreaker.recordFailure(source.sourceId)
                                     }
                                     emptyList()
                                 }
@@ -301,9 +312,9 @@ class StoryRepository
             if (activeSrcs.isEmpty()) return emptyList()
             val activeIds = activeSrcs.map { it.sourceId }.toSet()
             val now = System.currentTimeMillis()
-            cachedGenres
-                ?.takeIf { now - cachedGenresTimestamp < genreCacheTtlMs && cachedGenreSourceIds == activeIds }
-                ?.let { return it }
+            genreCache
+                ?.takeIf { now - it.timestamp < genreCacheTtlMs && it.sourceIds == activeIds }
+                ?.let { return it.genres }
 
             val genres =
                 supervisorScope {
@@ -337,9 +348,7 @@ class StoryRepository
                 }
 
             Timber.tag("StoryRepo").d("Total genres after merge: %d", genres.size)
-            cachedGenres = genres
-            cachedGenreSourceIds = activeIds
-            cachedGenresTimestamp = now
+            genreCache = GenreCacheSnapshot(genres = genres, sourceIds = activeIds, timestamp = now)
             return genres
         }
 
@@ -631,15 +640,9 @@ class StoryRepository
                 val existingChapters = chapters.filter { ch -> existingMap[ch.chapterNumber] != null }
                 for (ch in existingChapters) {
                     val existing = existingMap[ch.chapterNumber] ?: continue
-                    val titleToUpdate =
-                        if (existing.isDownloaded && existing.title.isNotBlank()) {
-                            existing.title
-                        } else {
-                            ch.title.ifBlank { existing.title }
-                        }
-                    val urlToUpdate = ch.url.ifBlank { existing.url }
-                    if (titleToUpdate != existing.title || urlToUpdate != existing.url) {
-                        chapterDao.updateChapterMetadata(storyId, ch.chapterNumber, titleToUpdate, urlToUpdate)
+                    val merged = mergeChapterWithExisting(ch, existing, storyId)
+                    if (merged.title != existing.title || merged.url != existing.url) {
+                        chapterDao.updateChapterMetadata(storyId, ch.chapterNumber, merged.title, merged.url)
                     }
                 }
 
@@ -651,8 +654,34 @@ class StoryRepository
                     storyDao.updateTotalChaptersIfGreater(storyId, actualTotalChapters)
                 }
 
-                chapters.map { if (it.storyId == storyId) it else it.copy(storyId = storyId) }
+                chapters.map { ch ->
+                    val existing = existingMap[ch.chapterNumber]
+                    when {
+                        existing != null -> mergeChapterWithExisting(ch, existing, storyId)
+                        ch.storyId == storyId -> ch
+                        else -> ch.copy(storyId = storyId)
+                    }
+                }
             }
+
+        private fun mergeChapterWithExisting(
+            ch: Chapter,
+            existing: ChapterEntity,
+            storyId: String,
+        ): Chapter {
+            val mergedTitle =
+                if (existing.isDownloaded && existing.title.isNotBlank()) {
+                    existing.title
+                } else {
+                    ch.title.ifBlank { existing.title }
+                }
+            return ch.copy(
+                storyId = storyId,
+                title = mergedTitle,
+                url = ch.url.ifBlank { existing.url },
+                isDownloaded = ch.isDownloaded || existing.isDownloaded,
+            )
+        }
 
         /**
          * Progressive loading — Phase 1: Get first page of chapters only.

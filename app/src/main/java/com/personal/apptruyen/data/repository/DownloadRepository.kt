@@ -37,6 +37,7 @@ class DownloadRepository
         private val chapterDao: ChapterDao,
         private val progressDao: ReadingProgressDao,
         private val transactionRunner: DatabaseTransactionRunner,
+        private val authRepository: ISourceAuthRepository,
     ) : IDownloadRepository {
 
         private data class ChapterFetchOutcome(
@@ -242,6 +243,9 @@ class DownloadRepository
                             batchErrors++
                             failedChapters.add(chapter)
                             Timber.tag("DownloadRepo").e(outcome.error, "Download error for %s", chapter.title)
+                            if (outcome.error is ScraperException.LoginRequiredException) {
+                                authRepository.markLoginRequired(source.sourceId)
+                            }
                             if (
                                 fatalError == null &&
                                 (
@@ -316,6 +320,9 @@ class DownloadRepository
                             errors = (errors - 1).coerceAtLeast(0)
                             emit(DownloadProgress(downloaded, sortedChapters.size, chapter.title, errors))
                         } else {
+                            if (outcome.error is ScraperException.LoginRequiredException) {
+                                authRepository.markLoginRequired(source.sourceId)
+                            }
                             val fatalRetryError =
                                 outcome.error?.takeIf { err ->
                                     err is ScraperException.LoginRequiredException ||

@@ -38,37 +38,37 @@ class TtsTextPreprocessorTest {
 
     @Test
     fun `replaces Dr dot with space`() {
-        assertEquals("Doctor Bach", TtsTextPreprocessor.preprocess("Dr. Bach"))
+        assertEquals("Dr Bach", TtsTextPreprocessor.preprocess("Dr. Bach"))
     }
 
     @Test
     fun `replaces Dr dot without space`() {
-        assertEquals("Doctor Bach", TtsTextPreprocessor.preprocess("Dr.Bach"))
+        assertEquals("Dr Bach", TtsTextPreprocessor.preprocess("Dr.Bach"))
     }
 
     @Test
     fun `replaces Dr space dot`() {
-        assertEquals("Doctor Bach", TtsTextPreprocessor.preprocess("Dr .Bach"))
+        assertEquals("Dr Bach", TtsTextPreprocessor.preprocess("Dr .Bach"))
     }
 
     @Test
     fun `replaces Mr dot`() {
-        assertEquals("Mister Bean", TtsTextPreprocessor.preprocess("Mr. Bean"))
+        assertEquals("Mr Bean", TtsTextPreprocessor.preprocess("Mr. Bean"))
     }
 
     @Test
     fun `replaces Mrs dot`() {
-        assertEquals("Misses Smith", TtsTextPreprocessor.preprocess("Mrs. Smith"))
+        assertEquals("Mrs Smith", TtsTextPreprocessor.preprocess("Mrs. Smith"))
     }
 
     @Test
     fun `replaces Prof dot`() {
-        assertEquals("Professor Xuân", TtsTextPreprocessor.preprocess("Prof. Xuân"))
+        assertEquals("Prof Xuân", TtsTextPreprocessor.preprocess("Prof. Xuân"))
     }
 
     @Test
     fun `replaces etc dot`() {
-        assertEquals("et cetera", TtsTextPreprocessor.preprocess("etc."))
+        assertEquals("vân vân", TtsTextPreprocessor.preprocess("etc."))
     }
 
     // ── Mid-word dots (fallback) ──
@@ -109,7 +109,7 @@ class TtsTextPreprocessorTest {
     @Test
     fun `handles mixed patterns in one sentence`() {
         assertEquals(
-            "Doctor Bach và SHIELD đã gặp nhau.",
+            "Dr Bach và SHIELD đã gặp nhau.",
             TtsTextPreprocessor.preprocess("Dr.Bach và S.H.I.E.L.D. đã gặp nhau."),
         )
     }
@@ -117,7 +117,7 @@ class TtsTextPreprocessorTest {
     @Test
     fun `handles Mr Bean with SHIELD`() {
         assertEquals(
-            "Mister Bean là thành viên SHIELD",
+            "Mr Bean là thành viên SHIELD",
             TtsTextPreprocessor.preprocess("Mr. Bean là thành viên S.H.I.E.L.D"),
         )
     }

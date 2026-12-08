@@ -21,7 +21,10 @@ import io.mockk.unmockkObject
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -154,7 +157,6 @@ class StoryDetailViewModelTest {
                         repository = repo,
                         textReplacementRepository = textRepo,
                         readingProgressRepository = progressRepo,
-                        notificationHelper = notifHelper,
                         application = app,
                     )
                 advanceUntilIdle()
@@ -212,7 +214,6 @@ class StoryDetailViewModelTest {
                         repository = repo,
                         textReplacementRepository = textRepo,
                         readingProgressRepository = progressRepo,
-                        notificationHelper = notifHelper,
                         application = app,
                     )
                 advanceUntilIdle()
@@ -272,7 +273,6 @@ class StoryDetailViewModelTest {
                         repository = repo,
                         textReplacementRepository = textRepo,
                         readingProgressRepository = progressRepo,
-                        notificationHelper = notifHelper,
                         application = app,
                     )
                 advanceUntilIdle()
@@ -321,7 +321,6 @@ class StoryDetailViewModelTest {
                         repository = repo,
                         textReplacementRepository = textRepo,
                         readingProgressRepository = progressRepo,
-                        notificationHelper = notifHelper,
                         application = app,
                     )
                 advanceUntilIdle()
@@ -384,7 +383,6 @@ class StoryDetailViewModelTest {
                         repository = repo,
                         textReplacementRepository = textRepo,
                         readingProgressRepository = progressRepo,
-                        notificationHelper = notifHelper,
                         application = app,
                     )
                 advanceUntilIdle()
@@ -453,7 +451,6 @@ class StoryDetailViewModelTest {
                         repository = repo,
                         textReplacementRepository = textRepo,
                         readingProgressRepository = progressRepo,
-                        notificationHelper = notifHelper,
                         application = app,
                     )
                 advanceUntilIdle()
@@ -462,6 +459,314 @@ class StoryDetailViewModelTest {
                 assertEquals(
                     "Không thể tải thông tin truyện. Vui lòng kiểm tra mạng và thử lại.",
                     vm.state.value.error,
+                )
+            } finally {
+                unmockkObject(Screen.StoryDetail)
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `DetailState downloadedSummaryText formats correctly for zero, known total and unknown total`() {
+        val zeroState =
+            StoryDetailViewModel.DetailState(
+                downloadedChapterCount = 0,
+                totalChapterCount = 100,
+            )
+        assertEquals(0, zeroState.downloadedChapterCount)
+        assertNull(zeroState.downloadedSummaryText)
+
+        val knownTotalState =
+            StoryDetailViewModel.DetailState(
+                story = Story(id = "s1", slug = "s1", title = "Truyện 1", url = "https://example.com", totalChapters = 200),
+                totalChapterCount = 100,
+                downloadedChapterCount = 45,
+            )
+        assertEquals(200, knownTotalState.effectiveTotalChapters)
+        assertEquals("Đã tải 45 / 200 chương", knownTotalState.downloadedSummaryText)
+
+        val unknownTotalState =
+            StoryDetailViewModel.DetailState(
+                story = Story(id = "s1", slug = "s1", title = "Truyện 1", url = "https://example.com", totalChapters = 0),
+                totalChapterCount = 0,
+                downloadedChapterCount = 12,
+            )
+        assertEquals(0, unknownTotalState.effectiveTotalChapters)
+        assertEquals("12 chương đã tải", unknownTotalState.downloadedSummaryText)
+    }
+
+    @Test
+    fun `loadStoryDetail sets initial downloadedChapterCount in Phase 1 and updates reactively via observeChapters`() =
+        runTest {
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            mockkObject(Screen.StoryDetail)
+            try {
+                every { Screen.StoryDetail.decodeUrl(any()) } answers { firstArg() }
+                val repo = mockk<IStoryRepository>(relaxed = true)
+                val textRepo = mockk<ITextReplacementRepository>(relaxed = true)
+                val progressRepo = mockk<IReadingProgressRepository>(relaxed = true)
+                val notifHelper = mockk<DownloadNotificationHelper>(relaxed = true)
+                val app = mockk<Application>(relaxed = true)
+
+                val sampleStory =
+                    Story(
+                        id = "s1",
+                        slug = "s1",
+                        title = "Truyện 1",
+                        url = "https://sstruyen.pics/truyen/s1",
+                        totalChapters = 3,
+                    )
+                val initialChapters =
+                    listOf(
+                        Chapter(storyId = "s1", chapterNumber = 1, title = "Chương 1", url = "u1", isDownloaded = true),
+                        Chapter(storyId = "s1", chapterNumber = 2, title = "Chương 2", url = "u2", isDownloaded = false),
+                        Chapter(storyId = "s1", chapterNumber = 3, title = "Chương 3", url = "u3", isDownloaded = false),
+                    )
+                val chaptersFlow = MutableSharedFlow<List<Chapter>>()
+
+                coEvery { repo.getStoryDetail(any()) } returns sampleStory
+                coEvery { repo.getFirstPageChapterList(any(), any()) } returns (initialChapters to 1)
+                coEvery { repo.getChapterCount("s1") } returns 3
+                coEvery { repo.getChaptersPaged("s1", any(), any()) } returns initialChapters
+                every { repo.observeChapters("s1") } returns chaptersFlow
+                every { progressRepo.observeReadingProgress(any()) } returns emptyFlow()
+                every { repo.observeStory(any()) } returns emptyFlow()
+
+                val vm =
+                    StoryDetailViewModel(
+                        savedStateHandle = SavedStateHandle(mapOf("storyId" to "s1", "storyUrl" to sampleStory.url)),
+                        repository = repo,
+                        textReplacementRepository = textRepo,
+                        readingProgressRepository = progressRepo,
+                        application = app,
+                    )
+                advanceUntilIdle()
+
+                // Phase 1 state before observeChapters emits
+                assertEquals(1, vm.state.value.downloadedChapterCount)
+                assertEquals("Đã tải 1 / 3 chương", vm.state.value.downloadedSummaryText)
+
+                // Reactive update when Room DB emits all 3 chapters downloaded
+                val allDownloaded = initialChapters.map { it.copy(isDownloaded = true) }
+                chaptersFlow.emit(allDownloaded)
+                advanceUntilIdle()
+
+                assertEquals(3, vm.state.value.downloadedChapterCount)
+                assertEquals("Đã tải 3 / 3 chương", vm.state.value.downloadedSummaryText)
+                val displayed = vm.state.value.displayedChapters
+                assertTrue(displayed.all { it.isDownloaded })
+            } finally {
+                unmockkObject(Screen.StoryDetail)
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `observeDownloadService updates isDownloading and does not override Room downloadedChapterCount`() =
+        runTest {
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            mockkObject(Screen.StoryDetail)
+            mockkObject(DownloadService.Companion)
+            try {
+                every { Screen.StoryDetail.decodeUrl(any()) } answers { firstArg() }
+                val fakeDownloadState =
+                    MutableStateFlow<DownloadService.DownloadState>(DownloadService.DownloadState.Idle)
+                every { DownloadService.downloadState } returns fakeDownloadState
+
+                val repo = mockk<IStoryRepository>(relaxed = true)
+                val textRepo = mockk<ITextReplacementRepository>(relaxed = true)
+                val progressRepo = mockk<IReadingProgressRepository>(relaxed = true)
+                val notifHelper = mockk<DownloadNotificationHelper>(relaxed = true)
+                val app = mockk<Application>(relaxed = true)
+
+                val sampleStory =
+                    Story(
+                        id = "s1",
+                        slug = "s1",
+                        title = "Truyện 1",
+                        url = "https://sstruyen.pics/truyen/s1",
+                        totalChapters = 5,
+                    )
+                val undownloadedChapters =
+                    (1..5).map {
+                        Chapter(storyId = "s1", chapterNumber = it, title = "Chương $it", url = "u$it", isDownloaded = false)
+                    }
+                coEvery { repo.getStoryDetail(any()) } returns sampleStory
+                coEvery { repo.getFirstPageChapterList(any(), any()) } returns (undownloadedChapters to 1)
+                coEvery { repo.getChapterCount("s1") } returns 5
+                coEvery { repo.getChaptersPaged("s1", any(), any()) } returns undownloadedChapters
+                every { repo.observeChapters("s1") } returns flowOf(undownloadedChapters)
+                every { progressRepo.observeReadingProgress(any()) } returns emptyFlow()
+                every { repo.observeStory(any()) } returns emptyFlow()
+
+                val vm =
+                    StoryDetailViewModel(
+                        savedStateHandle = SavedStateHandle(mapOf("storyId" to "s1", "storyUrl" to sampleStory.url)),
+                        repository = repo,
+                        textReplacementRepository = textRepo,
+                        readingProgressRepository = progressRepo,
+                        application = app,
+                    )
+                advanceUntilIdle()
+
+                fakeDownloadState.value =
+                    DownloadService.DownloadState.Downloading(
+                        storyId = "s1",
+                        storyTitle = "Truyện 1",
+                        progress = DownloadProgress(current = 2, total = 5, currentChapterTitle = "Chương 2", errors = 0),
+                    )
+                advanceUntilIdle()
+                assertTrue(vm.state.value.isDownloading)
+                val currentProgress = vm.state.value.downloadProgress
+                assertEquals(2, currentProgress?.current)
+
+                fakeDownloadState.value =
+                    DownloadService.DownloadState.Completed(
+                        storyId = "s1",
+                        storyTitle = "Truyện 1",
+                        downloaded = 5,
+                        errors = 0,
+                    )
+                advanceUntilIdle()
+                assertFalse(vm.state.value.isDownloading)
+                assertNull(vm.state.value.downloadProgress)
+                assertEquals(0, vm.state.value.downloadedChapterCount)
+
+                fakeDownloadState.value =
+                    DownloadService.DownloadState.Cancelled(
+                        storyId = "s1",
+                        storyTitle = "Truyện 1",
+                        downloaded = 5,
+                    )
+                advanceUntilIdle()
+                assertFalse(vm.state.value.isDownloading)
+                assertNull(vm.state.value.downloadProgress)
+                assertEquals(0, vm.state.value.downloadedChapterCount)
+            } finally {
+                unmockkObject(DownloadService.Companion)
+                unmockkObject(Screen.StoryDetail)
+                Dispatchers.resetMain()
+            }
+        }
+
+    @Test
+    fun `filterAndSortChapters filters by query sorts descending and computes canLoadMoreChapters accurately`() {
+        val chapters =
+            (1..75).map { num ->
+                Chapter(
+                    storyId = "s1",
+                    chapterNumber = num,
+                    title = "Chương $num: Đại chiến",
+                    url = "https://example.com/c$num",
+                )
+            }
+
+        // L3: 75 chapters with limit 100 -> canLoadMoreChapters must be false
+        val (page75, canLoadMore75) =
+            StoryDetailViewModel.filterAndSortChapters(
+                allChapters = chapters,
+                query = "",
+                isDescending = false,
+                limit = 100,
+            )
+        assertEquals(75, page75.size)
+        assertFalse(canLoadMore75)
+        assertEquals(1, page75.first().chapterNumber)
+
+        // UX-5: descending sort
+        val (descPage, descCanLoadMore) =
+            StoryDetailViewModel.filterAndSortChapters(
+                allChapters = chapters,
+                query = "",
+                isDescending = true,
+                limit = 50,
+            )
+        assertEquals(50, descPage.size)
+        assertTrue(descCanLoadMore)
+        assertEquals(75, descPage.first().chapterNumber)
+        assertEquals(26, descPage.last().chapterNumber)
+
+        // UX-5: search by chapter number
+        val (filtered, filteredCanLoadMore) =
+            StoryDetailViewModel.filterAndSortChapters(
+                allChapters = chapters,
+                query = "75",
+                isDescending = false,
+                limit = 100,
+            )
+        assertEquals(1, filtered.size)
+        assertEquals(75, filtered.first().chapterNumber)
+        assertFalse(filteredCanLoadMore)
+    }
+
+    @Test
+    fun `toggleChapterSort and onChapterSearchQueryChange are preserved when observeChapters emits new background crawl batch`() =
+        runTest {
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            mockkObject(Screen.StoryDetail)
+            try {
+                every { Screen.StoryDetail.decodeUrl(any()) } answers { firstArg() }
+                val repo = mockk<IStoryRepository>(relaxed = true)
+                val textRepo = mockk<ITextReplacementRepository>(relaxed = true)
+                val progressRepo = mockk<IReadingProgressRepository>(relaxed = true)
+                val app = mockk<Application>(relaxed = true)
+
+                val sampleStory =
+                    Story(
+                        id = "s1",
+                        slug = "s1",
+                        title = "Truyện 1",
+                        url = "https://sstruyen.pics/truyen/s1",
+                        totalChapters = 5,
+                    )
+                val batch1 = (1..3).map { Chapter("s1", it, "Chương $it", "u$it") }
+                val batch2 = (1..5).map { Chapter("s1", it, "Chương $it", "u$it") }
+                val chaptersFlow = MutableStateFlow(batch1)
+
+                coEvery { repo.getStoryDetail(any()) } returns sampleStory
+                coEvery { repo.getFirstPageChapterList(any(), any()) } returns (batch1 to 1)
+                coEvery { repo.getChapterCount("s1") } returns 3
+                coEvery { repo.getChaptersPaged("s1", any(), any()) } returns batch1
+                every { repo.observeChapters("s1") } returns chaptersFlow
+                every { progressRepo.observeReadingProgress(any()) } returns emptyFlow()
+                every { repo.observeStory(any()) } returns emptyFlow()
+
+                val vm =
+                    StoryDetailViewModel(
+                        savedStateHandle = SavedStateHandle(mapOf("storyId" to "s1", "storyUrl" to sampleStory.url)),
+                        repository = repo,
+                        textReplacementRepository = textRepo,
+                        readingProgressRepository = progressRepo,
+                        application = app,
+                    )
+                advanceUntilIdle()
+
+                vm.toggleChapterSort()
+                assertTrue(vm.state.value.isChapterSortDescending)
+                assertEquals(
+                    listOf(3, 2, 1),
+                    vm.state.value.displayedChapters
+                        .map { it.chapterNumber },
+                )
+
+                // Background crawl emits chapters 1..5 -> descending order must be preserved!
+                chaptersFlow.value = batch2
+                advanceUntilIdle()
+
+                assertEquals(
+                    listOf(5, 4, 3, 2, 1),
+                    vm.state.value.displayedChapters
+                        .map { it.chapterNumber },
+                )
+
+                vm.onChapterSearchQueryChange("Chương 4")
+                assertEquals(
+                    listOf(4),
+                    vm.state.value.displayedChapters
+                        .map { it.chapterNumber },
                 )
             } finally {
                 unmockkObject(Screen.StoryDetail)

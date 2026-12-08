@@ -183,7 +183,7 @@ fun HomeScreen(
                         1 -> {
                             ReadingStatsTab(
                                 stats = readingStats,
-                                totalStories = recentlyRead.size,
+                                totalStories = progressMap.size,
                                 progressMap = progressMap,
                             )
                         }
@@ -327,13 +327,19 @@ private fun ReadingListContent(
     onStoryClick: (String, String) -> Unit,
     onDeleteClick: (Story) -> Unit,
 ) {
+    val animatedKeys = remember { mutableSetOf<String>() }
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         itemsIndexed(stories, key = { _, it -> "${it.sourceId}:${it.id}" }) { index, story ->
-            var visible by remember { mutableStateOf(false) }
-            LaunchedEffect(Unit) { visible = true }
+            val storyKey = "${story.sourceId}:${story.id}"
+            val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
+            var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
+            LaunchedEffect(storyKey) {
+                animatedKeys.add(storyKey)
+                visible = true
+            }
 
             val progress = progressMap[story.id]
             val readFraction =
@@ -404,7 +410,12 @@ private fun ReadingStatsTab(
     totalStories: Int,
     progressMap: Map<String, ReadingProgress>,
 ) {
-    val totalChaptersRead = progressMap.values.sumOf { it.lastChapterNumber }
+    val totalChaptersRead =
+        if (stats.totalChaptersRead > 0) {
+            stats.totalChaptersRead
+        } else {
+            progressMap.values.sumOf { it.lastChapterNumber }
+        }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),

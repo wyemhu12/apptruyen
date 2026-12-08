@@ -858,4 +858,413 @@ class ReaderViewModelTest {
                     .contains("Tử Vân và Tử Vân"),
             )
         }
+
+    @Test
+    fun `TC-16 loadChapter preserves full visual paragraphs while truncating author note in ttsManager setContent`() =
+        runTest {
+            val chapterParagraphs =
+                listOf(
+                    "Đoạn 1: Hàn Lập bước vào mật thất.",
+                    "Đoạn 2: Hắn lấy bình đan dược từ trong túi trữ vật ra.",
+                    "Đoạn 3: Một viên đan dược tròn trịa tỏa hương thơm ngát.",
+                    "Đoạn 4: Hắn nuốt viên đan dược rồi nhắm mắt vận công.",
+                    "Đoạn 5: Linh khí hóa thành dòng chảy ấm áp đi khắp kinh mạch.",
+                    "PS: Cầu nguyệt phiếu!",
+                )
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = chapterParagraphs.joinToString("\n\n"), title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            // Visual UI retains all 6 paragraphs including "PS: Cầu nguyệt phiếu!"
+            assertEquals(6, state.paragraphs.size)
+            assertTrue(state.content.contains("PS: Cầu nguyệt phiếu!"))
+            assertTrue(state.paragraphs.last().contains("PS: Cầu nguyệt phiếu!"))
+            assertEquals(1, state.ttsSkippedParagraphCount)
+
+            // TTS receives only the first 5 story paragraphs
+            val expectedTtsText = chapterParagraphs.dropLast(1).joinToString("\n\n")
+            verify(atLeast = 1) {
+                ttsManager.setContent(
+                    match { !it.contains("PS:") && it == expectedTtsText },
+                    "Chương 1",
+                )
+            }
+        }
+
+    @Test
+    fun `TC-17 toggling TTS author note skip and per-story config reprocesses chapter from cache and updates idle TTS`() =
+        runTest {
+            val prefsFlow = MutableStateFlow<Preferences>(emptyPreferences())
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            val chapterParagraphs =
+                listOf(
+                    "Đoạn 1: Hàn Lập bước vào mật thất.",
+                    "Đoạn 2: Hắn lấy bình đan dược từ trong túi trữ vật ra.",
+                    "Đoạn 3: Một viên đan dược tròn trịa tỏa hương thơm ngát.",
+                    "Đoạn 4: Hắn nuốt viên đan dược rồi nhắm mắt vận công.",
+                    "Đoạn 5: Linh khí tràn ngập khắp đan điền.",
+                    "PS: Kịch trường nhỏ cuối chương!",
+                )
+            val fullText = chapterParagraphs.joinToString("\n\n")
+            val truncatedOneText = chapterParagraphs.dropLast(1).joinToString("\n\n")
+            val truncatedTwoText = chapterParagraphs.dropLast(2).joinToString("\n\n")
+
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = fullText, title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+            clearMocks(repository, ttsManager, answers = false)
+
+            // 1. Toggle global skip OFF while TTS is idle -> reprocesses without network call and sends full text to TTS
+            viewModel.onIntent(ReaderIntent.ToggleTtsSkipAuthorNote)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.ttsSkipAuthorNoteEnabled)
+            assertEquals(false, prefsFlow.value[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED])
+            assertEquals(0, viewModel.state.value.ttsSkippedParagraphCount)
+            coVerify(exactly = 0) { repository.getChapterContent(any(), any(), any()) }
+            verify(atLeast = 1) {
+                ttsManager.setContent(fullText, "Chương 1")
+            }
+
+            // 2. Enable per-story config and add custom marker "Kịch trường" while global skip is still OFF
+            viewModel.onIntent(ReaderIntent.ToggleStoryTtsEndSkip)
+            viewModel.onIntent(ReaderIntent.AddStoryTtsCustomMarker("Kịch trường"))
+            advanceUntilIdle()
+
+            assertTrue(
+                viewModel.state.value.storyTtsEndSkipConfig.enabled,
+            )
+            assertEquals(
+                listOf("Kịch trường"),
+                viewModel.state.value.storyTtsEndSkipConfig.customMarkers,
+            )
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(atLeast = 1) {
+                ttsManager.setContent(truncatedOneText, "Chương 1")
+            }
+
+            // 3. Set skipLastParagraphs = 2 and remove custom marker "Kịch trường"
+            viewModel.onIntent(ReaderIntent.SetStoryTtsSkipLastParagraphs(2))
+            viewModel.onIntent(ReaderIntent.RemoveStoryTtsCustomMarker("Kịch trường"))
+            advanceUntilIdle()
+
+            assertTrue(
+                viewModel.state.value.storyTtsEndSkipConfig.customMarkers
+                    .isEmpty(),
+            )
+            assertEquals(
+                2,
+                viewModel.state.value.storyTtsEndSkipConfig.skipLastParagraphs,
+            )
+            assertEquals(2, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(atLeast = 1) {
+                ttsManager.setContent(truncatedTwoText, "Chương 1")
+            }
+        }
+
+    @Test
+    fun `TC-18 ttsSeekAndPlay on a skipped paragraph reloads full chapter content before seeking`() =
+        runTest {
+            val chapterParagraphs =
+                listOf(
+                    "Đoạn 1: Nội dung truyện chính.",
+                    "Đoạn 2: Nội dung truyện chính tiếp theo.",
+                    "Đoạn 3: Nội dung truyện chính thứ ba.",
+                    "Đoạn 4: Nội dung truyện chính thứ tư.",
+                    "Đoạn 5: Nội dung truyện chính kết thúc.",
+                    "PS: Lời tác giả cuối chương.",
+                )
+            val fullText = chapterParagraphs.joinToString("\n\n")
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = fullText, title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+            clearMocks(ttsManager, answers = false)
+
+            // User long-presses directly on the skipped paragraph (index 5) to listen to it
+            viewModel.ttsSeekAndPlay(5)
+            advanceUntilIdle()
+
+            assertEquals(0, viewModel.state.value.ttsSkippedParagraphCount)
+            verifyOrder {
+                ttsManager.setContent(fullText, "Chương 1")
+                ttsManager.seekAndPlay(5)
+            }
+        }
+
+    @Test
+    fun `TC-19 toggling skip while TTS is playing preserves appliedTtsParagraphCount and seek on 2-para chapter does not autoNextChapter`() =
+        runTest {
+            val ttsStateFlow = MutableStateFlow(TtsService.TtsState())
+            every { ttsManager.state } returns ttsStateFlow
+
+            // Part (a): 6-paragraph chapter where index 5 is cut (appliedTtsParagraphCount = 5, isPlaying = true)
+            val sixParagraphs =
+                listOf(
+                    "Đoạn 1: Nội dung chương truyện.",
+                    "Đoạn 2: Nội dung chương truyện.",
+                    "Đoạn 3: Nội dung chương truyện.",
+                    "Đoạn 4: Nội dung chương truyện.",
+                    "Đoạn 5: Nội dung chương truyện.",
+                    "PS: Cảm ơn độc giả đã đọc chương này.",
+                )
+            val fullSixParaText = sixParagraphs.joinToString("\n\n")
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = fullSixParaText, title = "Chương 1")
+            every {
+                repository.observeChapters("test-story")
+            } returns
+                flowOf(
+                    listOf(
+                        Chapter("test-story", 1, "Chương 1", "https://example.com/chap-1"),
+                        Chapter("test-story", 2, "Chương 2", "https://example.com/chap-2"),
+                    ),
+                )
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+
+            // Simulate TTS actively playing paragraph 2 of 5 loaded paragraphs
+            ttsStateFlow.value =
+                TtsService.TtsState(
+                    isPlaying = true,
+                    isPaused = false,
+                    currentParagraph = 2,
+                    totalParagraphs = 5,
+                )
+            advanceUntilIdle()
+
+            clearMocks(ttsManager, repository, answers = false)
+            every { ttsManager.state } returns ttsStateFlow
+
+            // User turns OFF skip while TTS is playing -> reprocessCurrentChapter syncs via updateContentPreservingState
+            // without calling setContent, updating ttsSkippedParagraphCount = 0 immediately
+            viewModel.onIntent(ReaderIntent.ToggleTtsSkipAuthorNote)
+            advanceUntilIdle()
+
+            assertEquals(0, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(exactly = 0) { ttsManager.setContent(any(), any()) }
+            verify(exactly = 1) { ttsManager.updateContentPreservingState(fullSixParaText, "Chương 1", 2) }
+
+            // User now long-presses index 5 -> all 6 paragraphs are already synced, so seekAndPlay(5) is called directly
+            viewModel.ttsSeekAndPlay(5)
+            advanceUntilIdle()
+
+            assertEquals(0, viewModel.state.value.ttsSkippedParagraphCount)
+            verifyOrder {
+                ttsManager.updateContentPreservingState(fullSixParaText, "Chương 1", 2)
+                ttsManager.seekAndPlay(5)
+            }
+
+            // Part (b): 2-paragraph chapter where index 1 is cut (appliedTtsParagraphCount = 1, isPlaying = true, currentParagraph = 0, totalParagraphs = 1)
+            val twoParagraphs =
+                listOf(
+                    "Đoạn 1: Nội dung chương ngắn.",
+                    "PS: Tác giả xin nghỉ.",
+                )
+            val fullTwoParaText = twoParagraphs.joinToString("\n\n")
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = fullTwoParaText, title = "Chương 1")
+
+            val ttsStateFlow2 = MutableStateFlow(TtsService.TtsState())
+            every { ttsManager.state } returns ttsStateFlow2
+            val viewModel2 = createViewModel()
+            advanceUntilIdle()
+
+            assertEquals(1, viewModel2.state.value.ttsSkippedParagraphCount)
+
+            // Start playing paragraph 0 of 1 loaded paragraph
+            ttsStateFlow2.value =
+                TtsService.TtsState(
+                    isPlaying = true,
+                    isPaused = false,
+                    currentParagraph = 0,
+                    totalParagraphs = 1,
+                )
+            advanceUntilIdle()
+
+            clearMocks(ttsManager, repository, answers = false)
+            every { ttsManager.state } returns ttsStateFlow2
+            every {
+                ttsManager.setContent(any(), any())
+            } answers {
+                // Simulate TtsService.setContent internally calling stop() at currentParagraph = 0, totalParagraphs = 1
+                ttsStateFlow2.value =
+                    TtsService.TtsState(
+                        isPlaying = false,
+                        isPaused = false,
+                        currentParagraph = 0,
+                        totalParagraphs = 1,
+                    )
+            }
+            every { ttsManager.seekAndPlay(any()) } answers {
+                ttsStateFlow2.value =
+                    TtsService.TtsState(
+                        isPlaying = true,
+                        isPaused = false,
+                        currentParagraph = firstArg(),
+                        totalParagraphs = 2,
+                    )
+            }
+
+            viewModel2.ttsSeekAndPlay(1)
+            advanceUntilIdle()
+
+            // Verify full content was reloaded for index 1 and chapter did NOT auto-advance to chapter 2
+            verifyOrder {
+                ttsManager.setContent(fullTwoParaText, "Chương 1")
+                ttsManager.seekAndPlay(1)
+            }
+            assertEquals(1, viewModel2.state.value.currentChapterNumber)
+            coVerify(exactly = 0) { repository.getChapterContent("test-story", 2, any()) }
+        }
+
+    @Test
+    fun `onCleared does not overwrite saved progress when chapter is still loading or empty`() =
+        runTest {
+            val deferred = CompletableDeferred<ChapterContentResult>()
+            coEvery { repository.getChapterContent("test-story", 1, any()) } coAnswers { deferred.await() }
+
+            val viewModel = createViewModel()
+            // Still loading, paragraphs empty
+            assertTrue(viewModel.state.value.isLoading)
+            assertTrue(
+                viewModel.state.value.paragraphs
+                    .isEmpty(),
+            )
+
+            clearMocks(readingProgressRepository, answers = false)
+
+            val onClearedMethod = ReaderViewModel::class.java.getDeclaredMethod("onCleared")
+            onClearedMethod.isAccessible = true
+            onClearedMethod.invoke(viewModel)
+            advanceUntilIdle()
+
+            coVerify(exactly = 0) { readingProgressRepository.saveReadingProgress(any()) }
+            deferred.cancel()
+        }
+
+    @Test
+    fun `nextChapter when TTS is paused calls setContentPaused and does not auto-play`() =
+        runTest {
+            val ttsStateFlow = MutableStateFlow(TtsService.TtsState())
+            every { ttsManager.state } returns ttsStateFlow
+            every { repository.observeChapters("test-story") } returns
+                flowOf(
+                    listOf(
+                        Chapter("test-story", 1, "Chương 1", "https://example.com/chap-1"),
+                        Chapter("test-story", 2, "Chương 2", "https://example.com/chap-2"),
+                    ),
+                )
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Đoạn 1 chương 1", title = "Chương 1")
+            coEvery { repository.getChapterContent("test-story", 2, any()) } returns
+                ChapterContentResult(content = "Đoạn 1 chương 2", title = "Chương 2")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            // Simulate TTS paused
+            ttsStateFlow.value =
+                TtsService.TtsState(
+                    isPlaying = false,
+                    isPaused = true,
+                    currentParagraph = 0,
+                    totalParagraphs = 1,
+                )
+            advanceUntilIdle()
+
+            clearMocks(ttsManager, answers = false)
+            every { ttsManager.state } returns ttsStateFlow
+
+            viewModel.onIntent(ReaderIntent.NextChapter)
+            advanceUntilIdle()
+
+            verify(exactly = 1) { ttsManager.setContentPaused("Đoạn 1 chương 2", "Chương 2") }
+            verify(exactly = 0) { ttsManager.play() }
+        }
+
+    @Test
+    fun `SetTtsVoice intent updates selectedVoiceName and calls ttsManager setVoice`() =
+        runTest {
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Nội dung chương 1", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            viewModel.onIntent(ReaderIntent.SetTtsVoice("vi-vn-x-gda-local"))
+            advanceUntilIdle()
+
+            assertEquals("vi-vn-x-gda-local", viewModel.state.value.selectedVoiceName)
+            verify(exactly = 1) { ttsManager.setVoice("vi-vn-x-gda-local") }
+        }
+
+    @Test
+    fun `ttsSeekAndPlay on normal paragraph does not wipe skip filter when serviceTotal is stale from shorter chapter`() =
+        runTest {
+            val ttsStateFlow =
+                MutableStateFlow(
+                    TtsService.TtsState(
+                        isPlaying = false,
+                        isPaused = false,
+                        currentParagraph = 0,
+                        totalParagraphs = 2, // Stale totalParagraphs from a previous shorter chapter
+                    ),
+                )
+            every { ttsManager.state } returns ttsStateFlow
+
+            val sixParagraphs =
+                listOf(
+                    "Đoạn 1: Nội dung chương mới.",
+                    "Đoạn 2: Nội dung chương mới.",
+                    "Đoạn 3: Nội dung chương mới.",
+                    "Đoạn 4: Nội dung chương mới.",
+                    "Đoạn 5: Nội dung chương mới.",
+                    "PS. Quyển sách này cho điểm vấn đề...... Cà chua sửa lại cho điểm hệ thống.",
+                )
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = sixParagraphs.joinToString("\n\n"), title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+            clearMocks(ttsManager, answers = false)
+            every { ttsManager.state } returns ttsStateFlow
+
+            // User long-presses paragraph 3 (index 3 < appliedTtsParagraphCount = 5, even though stale serviceTotal = 2)
+            viewModel.ttsSeekAndPlay(3)
+            advanceUntilIdle()
+
+            // Must keep ttsSkippedParagraphCount = 1 and NOT reload unfiltered content
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(exactly = 0) { ttsManager.setContent(any(), any()) }
+            verify(exactly = 1) { ttsManager.seekAndPlay(3) }
+        }
 }

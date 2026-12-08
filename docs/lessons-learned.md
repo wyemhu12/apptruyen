@@ -1,6 +1,6 @@
 # Bài Học Kinh Nghiệm (Lessons Learned)
 
-> Ghi lại sau MỖI lần sửa bug theo workflow [`.agents/workflows/post-fix.md`](../.agents/workflows/post-fix.md).
+> Ghi lại sau MỖI lần sửa bug theo quy trình `/post-fix` trong [`.agents/skills/apptruyen-debug/SKILL.md`](../.agents/skills/apptruyen-debug/SKILL.md).
 > Cùng một loại lỗi lặp lại từ 3 lần trở lên thì nâng cấp thành rule trong `.agents/rules/`.
 > `@planner` đọc file này ở Bước 1 trước khi lập kế hoạch.
 
@@ -318,6 +318,50 @@
 - **Quy tắc phòng ngừa**:
   1. Tuyệt đối không bao giờ gọi `async { ... }` trực tiếp trên receiver của `viewModelScope.launch { ... }` rồi bọc `try / catch` quanh `.await()`; bắt buộc phải bọc cụm `async` bên trong `coroutineScope { ... }` (hoặc `supervisorScope { ... }`) để ngoại lệ không truyền ngược lên hủy `StandaloneCoroutine` trên Main thread.
   2. Khi parse danh sách truyện bằng selector thuộc tính chung như `[itemProp=hasPart]`, bắt buộc phải kiểm tra đường dẫn `href.contains("/truyen/")` để không thu thập nhầm liên kết thể loại hoặc banner.
+
+### 2026-11-03: Khắc phục 6 lỗi Logic/Race Condition kiểm toán (`onCleared` ghi đè tiến độ, TTS tự phát khi đang Pause, tải thiếu chương khi Phase 2 đang crawl, kẹt phân trang chương, lệch số liệu Thống kê và kẹt `isRefreshing`)
+
+- **Triệu chứng**:
+  1. Mở một chương mới khi mạng chậm rồi bấm Back thoát ngay trong lúc màn hình còn đang xoay vòng tải (`isLoading = true`) làm mất vị trí cuộn đã lưu trước đó (bị ghi đè về chương mới với `scrollPosition = 0`).
+  2. Khi TTS đang ở trạng thái Tạm dừng (`isPaused = true`), bấm chuyển chương làm TTS tự động phát thành tiếng; hoặc khi thêm/sửa từ thay thế lúc TTS đang đọc, giọng đọc vẫn đọc văn bản cũ chưa thay chữ.
+  3. Trên truyện dài hàng nghìn chương, bấm `"Tải tất cả"` ngay khi vừa mở màn hình chi tiết chỉ tải 50–100 chương của trang đầu tiên; sau khi Phase 2 tải xong toàn bộ danh sách chương trong nền, cuộn xuống đáy danh sách chương không tải thêm được các chương từ 101 trở đi.
+  4. Tab `"Thống kê"` trên `HomeScreen` hiển thị thẻ tổng số `"Chương"` bằng đúng số chương đọc `"Hôm nay"`; kéo làm mới (`Pull-to-Refresh`) nếu bị hủy giữa chừng làm vòng xoay `isRefreshing` kẹt vĩnh viễn.
+- **Nguyên nhân gốc**:
+  1. `ReaderViewModel.onCleared()` gọi `readingProgressRepository.saveReadingProgress(...)` vô điều kiện mà không kiểm tra `isLoading`, `error` hay `paragraphs.isEmpty()`.
+  2. `ReaderViewModel` gộp chung `val wasPlaying = ttsState.isPlaying || ttsState.isPaused` rồi gọi `ttsManager.play()`, và `reprocessCurrentChapter()` chỉ cập nhật `TtsManager` khi `!isPlaying && !isPaused`.
+  3. `StoryDetailViewModel.downloadAll()` / `downloadChapters()` lấy ngay `repository.getCachedChapters()` trong khi `crawlJob` (Phase 2) vẫn đang chạy; `loadMoreChapters()` dùng `val currentCount = _state.value.chapters.size` làm mốc cắt `.take(currentCount + 100)` nhưng `crawlJob` chỉ cập nhật `allChapters` mà không tăng kích thước danh sách hiển thị.
+  4. `HomeScreen` truyền `totalChapters = stats.todayChapters` vào `ReadingStatsTab`; `HomeViewModel.refresh()` đặt `_isRefreshing.value = false` ngoài khối `finally`.
+- **Cách sửa**:
+  1. Thêm guard `!currentState.isLoading && currentState.error == null && currentState.paragraphs.isNotEmpty()` trong `ReaderViewModel.onCleared()`.
+  2. Bổ sung `setContentPaused(text, chapterTitle)` (kèm `stateMachine.onPauseRequested()`) và `updateContentPreservingState(text, chapterTitle, targetIndex)` trong `TtsService` / `TtsManager`; tách bạch `wasPlaying` và `wasPaused` trong `ReaderViewModel`.
+  3. Bổ sung `awaitCrawlAndGetLatestChapters()` chờ `withTimeoutOrNull(15_000L) { crawlJob.join() }` trước khi tải chương; quản lý phân trang bằng biến `displayedChapterLimit` và hàm pure `filterAndSortChapters`.
+  4. Thêm `totalChaptersRead = progressList.sumOf { it.lastChapterNumber }` vào `ReadingStatsState` và đặt `_isRefreshing.value = false` trong `finally`.
+- **Quy tắc phòng ngừa**:
+  1. Mọi thao tác lưu trạng thái trong `onCleared()` hoặc `onStop()` bắt buộc phải kiểm tra dữ liệu đã nạp thành công (`!isLoading && error == null && data.isNotEmpty()`).
+  2. Không bao giờ gộp hai trạng thái `isPlaying` và `isPaused` của Media/TTS thành một cờ boolean duy nhất khi chuyển chương hoặc cập nhật nội dung.
+  3. Mọi cờ trạng thái loading/refreshing trên UI (`isRefreshing`, `isPreparingDownload`, `isLoadingMore`) bắt buộc phải được đặt lại về `false` bên trong khối `finally`.
+
+### 2026-11-08: Lọt lời tác giả cuối chương trên truyện convert Wikidich (VietPhrase / Cà chua) và mất bộ lọc khi nhấn giữ đoạn văn (`ttsSeekAndPlay`) do `serviceTotal` cũ
+
+- **Triệu chứng**:
+  1. Khi nghe TTS một số chương truyện convert trên nguồn Wikidich (dịch tự động VietPhrase từ Qidian và Fanqie / "Cà chua"), các đoạn cảm ơn ở cuối chương như `"Bái tạ đại lão ... đánh thưởng khởi điểm tệ 500! Cảm tạ ... vé tháng cổ vũ, cảm tạ chư vị đặt mua, cảm tạ bỏ phiếu đề cử bằng hữu, cảm ơn!"` kèm dòng `"( tấu chương xong )"` ở đáy chương không bị bỏ qua.
+  2. Một số chương có lời tác giả mở đầu bằng `"PS. Quyển sách này cho điểm vấn đề...... Cà chua sửa lại cho điểm hệ thống ... người đọc trực tiếp đánh kém bình......"` (hoặc không có tiền tố `PS.`) hoặc khi người dùng nhấn giữ (`ttsSeekAndPlay`) một đoạn văn thường ở nửa cuối chương dài ngay sau khi chuyển từ một chương ngắn hơn, bộ lọc cắt lời tác giả bị xóa trắng (`ttsSkippedParagraphCount = 0`) và TTS đọc luôn cả đoạn `PS.` ở cuối chương.
+- **Nguyên nhân gốc**:
+  1. Trong `TtsAuthorNoteSkipHelper.kt`:
+     - Nhóm C (`THANKS_KEYWORD_REGEX` + `WEB_NOVEL_DONATION_TERM_REGEX`) trước đó mới phủ từ thuần Việt (`cảm ơn`, `cám ơn`, `đa tạ`, `thank`) và thuật ngữ Hán-Việt truyền thống (`nguyệt phiếu`, `phiếu đề cử`), nhưng văn bản convert VietPhrase của Wikidich dịch `感谢` → `"cảm tạ"`, `拜谢` → `"bái tạ"`, `月票` → `"vé tháng"`, `推荐票/投票` → `"vé đề cử"` / `"bỏ phiếu đề cử"`, `订阅` → `"chư vị đặt mua"` / `"đại gia đặt mua"`, `起点币` → `"khởi điểm tệ"`.
+     - Dấu mốc kết thúc chương của Qidian `（本章完）` được VietPhrase dịch thành `"( tấu chương xong )"` (hoặc `"( bản chương xong )"`). Vì chưa có bộ nhận diện dòng kết chương dạng ngoặc, dòng này vừa không tự bị cắt khi đứng lẻ, vừa bị tính là `unmatchedCount++` trong `isValidTailSuffixFrom` khi đi sau chuỗi nhiều đoạn lời tác giả.
+     - Lời tác giả từ nguồn Fanqie ("Cà chua") bàn về điểm số / đánh giá (`cho điểm hệ thống`, `cho điểm vấn đề`, `cà chua sửa lại`, `đánh kém bình`, `ngũ tinh hảo bình`, `dùng yêu phát điện`) chưa có trong Nhóm D, và ngưỡng `MAX_INTERMEDIATE_PARAGRAPH_LENGTH = 200` hơi thấp so với các đoạn danh sách cảm ơn / tâm sự dài 260–300 ký tự.
+  2. Trong `ReaderViewModel.ttsSeekAndPlay(index)`:
+     - Hàm tính `val effectiveLoadedCount = if (serviceTotal > 0) minOf(serviceTotal, appliedTtsParagraphCount) else appliedTtsParagraphCount`. Khi `TtsService` đang giữ `totalParagraphs` (`serviceTotal`) cũ từ một chương trước ngắn hơn (hoặc khi IPC của `MediaController` chưa kịp đồng bộ xong sau `loadChapter`), nhấn giữ vào bất kỳ đoạn truyện bình thường nào có `index >= serviceTotal` (nhưng vẫn `< appliedTtsParagraphCount`) sẽ kích hoạt nhầm nhánh `if (index >= effectiveLoadedCount)`, nạp lại toàn bộ `currentState.content` chưa lọc vào `TtsService` và đặt `ttsSkippedParagraphCount = 0`.
+- **Cách sửa**:
+  1. Trong `TtsAuthorNoteSkipHelper.kt`:
+     - Bổ sung `CHAPTER_END_MARKER_REGEX` và `isChapterEndMarkerParagraph` nhận diện các dòng kết chương trong ngoặc (`( tấu chương xong )`, `( tấu chương hoàn )`, `( bản chương xong/hoàn/kết thúc )`, `( hết/xong/kết thúc chương [này] )`, `（本章完）`...) để tự cắt ở đáy chương và miễn trừ khỏi `unmatchedCount` trong `isValidTailSuffixFrom`.
+     - Mở rộng `THANKS_KEYWORD_REGEX` (`cảm tạ`, `bái tạ`, `vạn tạ`, `khấp tạ`, `cung tạ`), `WEB_NOVEL_DONATION_TERM_REGEX` (`vé tháng`, `vé đề cử`, `đề cử phiếu`, `bỏ phiếu đề cử`, `bỏ phiếu`, `phiếu cổ vũ`, `khởi điểm tệ`, `điểm xuất phát tệ`, `truy đọc`, `chư vị/đại gia/bằng hữu/độc giả đặt mua`, `dùng yêu phát điện`, `miễn phí lễ vật`), và Nhóm D (`cho điểm hệ thống`, `cho điểm vấn đề`, `quyển sách này cho điểm`, `cà chua sửa lại`, `đánh kém bình`, `ngũ tinh/năm sao/5 sao hảo bình`, `canh một..năm`); nâng `MAX_INTERMEDIATE_PARAGRAPH_LENGTH` lên `350`.
+  2. Trong `ReaderViewModel.kt`:
+     - Kiểm tra trực tiếp `if (index >= appliedTtsParagraphCount)` trong `ttsSeekAndPlay(index)` và quản lý tường minh cờ `isUserSeekOverrideActive` thay vì suy diễn gián tiếp qua `minOf(serviceTotal, appliedTtsParagraphCount)`.
+- **Quy tắc phòng ngừa**:
+  1. Khi thiết kế bộ lọc văn bản cho truyện chữ tiếng Việt (TTS, thay chữ, lọc rác), luôn phải kiểm tra song song 2 hệ từ vựng: **thuần Việt / dịch biên tập** (`cảm ơn`, `nguyệt phiếu`) VÀ **VietPhrase convert sát nghĩa từng chữ** (`cảm tạ`, `bái tạ`, `vé tháng`, `bỏ phiếu đề cử`, `tấu chương xong`, `cà chua cho điểm`).
+  2. Không bao giờ lấy `minOf` giữa biến trạng thái đồng bộ tại chỗ của `ViewModel` (`appliedTtsParagraphCount`) và biến trạng thái IPC bất đồng bộ của `Service` (`ttsManager.state.value.totalParagraphs`) để quyết định nhánh logic phá hủy bộ lọc; trạng thái của `Service` có thể còn lưu giá trị của chương trước khi dịch vụ đang dừng hoặc đang chuyển giao.
 
 ## Build / Gradle / CI
 

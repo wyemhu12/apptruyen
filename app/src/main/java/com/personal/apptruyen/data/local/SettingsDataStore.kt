@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.personal.apptruyen.util.TtsAuthorNoteSkipHelper
 import kotlinx.coroutines.flow.first
 
 /**
@@ -99,6 +100,15 @@ object SettingsKeys {
     /** Bật/tắt từ điển tra cứu hình ảnh & hệ Pokémon khi đọc truyện (mặc định: bật = true) */
     val POKEMON_LOOKUP_ENABLED = booleanPreferencesKey("pokemon_lookup_enabled")
 
+    /** Bật/tắt tự động bỏ qua lời tác giả cuối chương khi đọc TTS (mặc định: bật = true) */
+    val TTS_SKIP_AUTHOR_NOTE_ENABLED = booleanPreferencesKey("tts_skip_author_note_enabled")
+
+    /** Bật/tắt điều khiển TTS bằng nhấn đúp phím âm lượng khi tắt màn hình bỏ túi (mặc định: bật = true) */
+    val TTS_VOLUME_DOUBLE_PRESS_ENABLED = booleanPreferencesKey("tts_volume_double_press_enabled")
+
+    /** Cấu hình cắt đuôi chương TTS riêng cho từng truyện, lưu dạng JSON map theo storyId */
+    val STORY_TTS_END_SKIP_CONFIGS = stringPreferencesKey("story_tts_end_skip_configs")
+
     fun restoreSettingFromBackup(
         prefs: MutablePreferences,
         key: String,
@@ -117,11 +127,24 @@ object SettingsKeys {
             }
             TEXT_REPLACEMENT_ENABLED.name, AUTO_FORMAT_ENABLED.name, PAGED_MODE.name,
             IS_WIKIDICH_MIGRATED.name, DYNAMIC_COLOR.name, POKEMON_LOOKUP_ENABLED.name,
+            TTS_SKIP_AUTHOR_NOTE_ENABLED.name, TTS_VOLUME_DOUBLE_PRESS_ENABLED.name,
             -> {
                 rawValue.toBooleanStrictOrNull()?.let { prefs[booleanPreferencesKey(key)] = it }
             }
             CUSTOM_REPLACEMENTS.name, TTS_VOICE.name -> {
                 prefs[stringPreferencesKey(key)] = rawValue
+            }
+            STORY_TTS_END_SKIP_CONFIGS.name -> {
+                val merged =
+                    TtsAuthorNoteSkipHelper.mergeStoryConfigsJson(
+                        existingJson = prefs[STORY_TTS_END_SKIP_CONFIGS],
+                        backupJson = rawValue,
+                    )
+                if (merged.isEmpty()) {
+                    prefs.remove(STORY_TTS_END_SKIP_CONFIGS)
+                } else {
+                    prefs[STORY_TTS_END_SKIP_CONFIGS] = merged
+                }
             }
             ENABLED_SOURCES.name -> {
                 prefs[ENABLED_SOURCES] = SourceIds.resolveSingleSource(rawValue)

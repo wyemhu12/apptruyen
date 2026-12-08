@@ -155,6 +155,7 @@ fun DownloadsScreen(
                 modifier = Modifier.padding(padding),
             )
         } else {
+            val animatedKeys = remember { mutableSetOf<String>() }
             LazyColumn(
                 // Sử dụng filteredDownloads thay vì allDownloads
                 modifier = Modifier.padding(padding),
@@ -200,8 +201,13 @@ fun DownloadsScreen(
 
                 // Downloaded stories
                 itemsIndexed(filteredDownloads, key = { _, it -> it.story.id }) { index, info ->
-                    var visible by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) { visible = true }
+                    val storyKey = info.story.id
+                    val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
+                    var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
+                    LaunchedEffect(storyKey) {
+                        animatedKeys.add(storyKey)
+                        visible = true
+                    }
 
                     AnimatedVisibility(
                         visible = visible,

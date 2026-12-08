@@ -24,6 +24,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import javax.inject.Inject
 
@@ -35,7 +36,6 @@ class StoryDetailViewModel
         private val repository: IStoryRepository,
         private val textReplacementRepository: ITextReplacementRepository,
         private val readingProgressRepository: IReadingProgressRepository,
-        private val notificationHelper: DownloadNotificationHelper,
         private val application: Application,
     ) : ViewModel() {
 
@@ -46,11 +46,16 @@ class StoryDetailViewModel
             val story: Story? = null,
             val chapters: ImmutableList<Chapter> = persistentListOf(), // toàn bộ (dùng cho download)
             val displayedChapters: ImmutableList<Chapter> = persistentListOf(), // hiển thị (lazy paged)
+            val displayedChapterLimit: Int = 100,
+            val isChapterSortDescending: Boolean = false,
+            val chapterSearchQuery: String = "",
             val totalChapterCount: Int = 0,
+            val downloadedChapterCount: Int = 0,
             val canLoadMoreChapters: Boolean = false,
             val readingProgress: ReadingProgress? = null,
             val isLoading: Boolean = true,
             val error: String? = null,
+            val isPreparingDownload: Boolean = false,
             val isDownloading: Boolean = false,
             val downloadProgress: DownloadProgress? = null,
             // Per-story text replacement
@@ -60,6 +65,17 @@ class StoryDetailViewModel
         ) {
             val lastReadChapter: Int?
                 get() = readingProgress?.lastChapterNumber?.takeIf { it > 0 }
+
+            val effectiveTotalChapters: Int
+                get() = maxOf(story?.totalChapters ?: 0, totalChapterCount)
+
+            val downloadedSummaryText: String?
+                get() =
+                    when {
+                        downloadedChapterCount <= 0 -> null
+                        effectiveTotalChapters > 0 -> "Đã tải $downloadedChapterCount / $effectiveTotalChapters chương"
+                        else -> "$downloadedChapterCount chương đã tải"
+                    }
         }
 
         private val _state = MutableStateFlow(DetailState())
@@ -76,6 +92,43 @@ class StoryDetailViewModel
 
         private var backgroundCrawlJob: Job? = null
         private var progressObserverJob: Job? = null
+        private var storyObserverJob: Job? = null
+        private var isLoadingMoreChapters: Boolean = false
+
+        fun toggleChapterSort() {
+            _state.update { s ->
+                val newDescending = !s.isChapterSortDescending
+                val (newDisplayed, canLoadMore) =
+                    filterAndSortChapters(
+                        allChapters = s.chapters,
+                        query = s.chapterSearchQuery,
+                        isDescending = newDescending,
+                        limit = s.displayedChapterLimit,
+                    )
+                s.copy(
+                    isChapterSortDescending = newDescending,
+                    displayedChapters = newDisplayed,
+                    canLoadMoreChapters = canLoadMore,
+                )
+            }
+        }
+
+        fun onChapterSearchQueryChange(query: String) {
+            _state.update { s ->
+                val (newDisplayed, canLoadMore) =
+                    filterAndSortChapters(
+                        allChapters = s.chapters,
+                        query = query,
+                        isDescending = s.isChapterSortDescending,
+                        limit = s.displayedChapterLimit,
+                    )
+                s.copy(
+                    chapterSearchQuery = query,
+                    displayedChapters = newDisplayed,
+                    canLoadMoreChapters = canLoadMore,
+                )
+            }
+        }
 
         // ── Per-story text replacement ──
 
@@ -170,17 +223,42 @@ class StoryDetailViewModel
                     // Display immediately with first page data
                     val totalCount = repository.getChapterCount(story.id)
                     val displayPage = repository.getChaptersPaged(story.id, chapterPageSize, 0)
+                    val initialDownloadedCount =
+                        maxOf(
+                            firstPageChapters.count { it.isDownloaded },
+                            displayPage.count { it.isDownloaded },
+                        )
 
-                    _state.value =
-                        _state.value.copy(
+                    _state.update { s ->
+                        val initialAllChapters =
+                            if (firstPageChapters.size >= displayPage.size) {
+                                firstPageChapters
+                            } else {
+                                displayPage
+                            }
+                        val (initialDisplayed, canLoadMoreFromFilter) =
+                            filterAndSortChapters(
+                                allChapters = initialAllChapters,
+                                query = s.chapterSearchQuery,
+                                isDescending = s.isChapterSortDescending,
+                                limit = s.displayedChapterLimit,
+                            )
+                        s.copy(
                             story = story,
-                            chapters = firstPageChapters.toImmutableList(),
-                            displayedChapters = displayPage.toImmutableList(),
+                            chapters = initialAllChapters.toImmutableList(),
+                            displayedChapters = initialDisplayed,
                             totalChapterCount = totalCount,
-                            canLoadMoreChapters = displayPage.size < totalCount,
+                            downloadedChapterCount = initialDownloadedCount,
+                            canLoadMoreChapters =
+                                if (s.chapterSearchQuery.isBlank() && !s.isChapterSortDescending) {
+                                    initialDisplayed.size < maxOf(totalCount, initialAllChapters.size)
+                                } else {
+                                    canLoadMoreFromFilter
+                                },
                             readingProgress = progress,
                             isLoading = false,
                         )
+                    }
 
                     // Observe chapter updates — auto-updates UI when background crawl inserts new batches
                     observerJob?.cancel()
@@ -189,15 +267,21 @@ class StoryDetailViewModel
                             .observeChapters(story.id)
                             .onEach { updatedChapters ->
                                 _state.update { s ->
+                                    val limit = s.displayedChapterLimit.coerceAtLeast(chapterPageSize)
+                                    val (newDisplayed, canLoadMore) =
+                                        filterAndSortChapters(
+                                            allChapters = updatedChapters,
+                                            query = s.chapterSearchQuery,
+                                            isDescending = s.isChapterSortDescending,
+                                            limit = limit,
+                                        )
                                     s.copy(
                                         chapters = updatedChapters.toImmutableList(),
                                         totalChapterCount = updatedChapters.size,
-                                        displayedChapters =
-                                            updatedChapters
-                                                .take(
-                                                    s.displayedChapters.size.coerceAtLeast(chapterPageSize),
-                                                ).toImmutableList(),
-                                        canLoadMoreChapters = s.displayedChapters.size < updatedChapters.size,
+                                        downloadedChapterCount = updatedChapters.count { it.isDownloaded },
+                                        displayedChapterLimit = limit,
+                                        displayedChapters = newDisplayed,
+                                        canLoadMoreChapters = canLoadMore,
                                     )
                                 }
                             }.launchIn(viewModelScope)
@@ -212,13 +296,15 @@ class StoryDetailViewModel
                                 _state.update { s -> s.copy(readingProgress = updatedProgress) }
                             }.launchIn(viewModelScope)
 
-                    repository
-                        .observeStory(story.id)
-                        .onEach { updatedStory ->
-                            if (updatedStory != null) {
-                                _state.update { s -> s.copy(story = updatedStory) }
-                            }
-                        }.launchIn(viewModelScope)
+                    storyObserverJob?.cancel()
+                    storyObserverJob =
+                        repository
+                            .observeStory(story.id)
+                            .onEach { updatedStory ->
+                                if (updatedStory != null) {
+                                    _state.update { s -> s.copy(story = updatedStory) }
+                                }
+                            }.launchIn(viewModelScope)
 
                     // Phase 2: Background crawl remaining pages (2..totalPages)
                     if (totalPages > 1) {
@@ -248,51 +334,125 @@ class StoryDetailViewModel
 
         fun loadMoreChapters() {
             val currentState = _state.value
-            if (!currentState.canLoadMoreChapters) return
+            if (!currentState.canLoadMoreChapters || isLoadingMoreChapters) return
+            isLoadingMoreChapters = true
 
             viewModelScope.launch {
-                val storyId = currentState.story?.id ?: return@launch
-                val offset = currentState.displayedChapters.size
-                val nextPage = repository.getChaptersPaged(storyId, chapterPageSize, offset)
-                _state.update { s ->
-                    val newDisplayed = (s.displayedChapters + nextPage).toImmutableList()
-                    s.copy(
-                        displayedChapters = newDisplayed,
-                        canLoadMoreChapters = newDisplayed.size < s.totalChapterCount,
-                    )
+                try {
+                    val storyId = currentState.story?.id ?: return@launch
+                    val offset = currentState.displayedChapters.size
+                    val nextPage =
+                        if (currentState.chapters.size < currentState.totalChapterCount &&
+                            currentState.chapterSearchQuery.isBlank() &&
+                            !currentState.isChapterSortDescending
+                        ) {
+                            repository.getChaptersPaged(storyId, chapterPageSize, offset)
+                        } else {
+                            emptyList()
+                        }
+                    _state.update { s ->
+                        val mergedChapters =
+                            if (nextPage.isNotEmpty()) {
+                                (s.chapters + nextPage).distinctBy { it.chapterNumber }.toImmutableList()
+                            } else {
+                                s.chapters
+                            }
+                        val newLimit = s.displayedChapterLimit + chapterPageSize
+                        val (newDisplayed, canLoadMoreFromFilter) =
+                            filterAndSortChapters(
+                                allChapters = mergedChapters,
+                                query = s.chapterSearchQuery,
+                                isDescending = s.isChapterSortDescending,
+                                limit = newLimit,
+                            )
+                        val canLoadMore =
+                            if (s.chapterSearchQuery.isBlank() && !s.isChapterSortDescending) {
+                                newDisplayed.size < maxOf(s.totalChapterCount, mergedChapters.size)
+                            } else {
+                                canLoadMoreFromFilter
+                            }
+                        s.copy(
+                            chapters = mergedChapters,
+                            displayedChapterLimit = newLimit,
+                            displayedChapters = newDisplayed,
+                            canLoadMoreChapters = canLoadMore,
+                        )
+                    }
+                } finally {
+                    isLoadingMoreChapters = false
                 }
             }
         }
 
+        private suspend fun awaitCrawlAndGetLatestChapters(): List<Chapter> {
+            _state.update { it.copy(isPreparingDownload = true) }
+            try {
+                val crawlJob = backgroundCrawlJob
+                if (crawlJob?.isActive == true) {
+                    val completed =
+                        withTimeoutOrNull(15_000L) {
+                            crawlJob.join()
+                            true
+                        }
+                    if (completed == null) {
+                        Timber.tag("StoryDetail").w("Crawl job join timed out after 15s")
+                    }
+                }
+                val targetId = effectiveStoryId()
+                val dbChapters =
+                    if (targetId.isNotBlank()) {
+                        runCatching { repository.observeChapters(targetId).firstOrNull().orEmpty() }.getOrDefault(emptyList())
+                    } else {
+                        emptyList()
+                    }
+                return if (dbChapters.size >= _state.value.chapters.size && dbChapters.isNotEmpty()) {
+                    dbChapters
+                } else {
+                    _state.value.chapters
+                }
+            } finally {
+                _state.update { it.copy(isPreparingDownload = false) }
+            }
+        }
+
         fun downloadChapters(count: Int) {
-            val undownloaded =
-                _state.value.chapters
-                    .filter { !it.isDownloaded }
-                    .sortedBy { it.chapterNumber }
-                    .take(count)
-            if (undownloaded.isEmpty()) return
-            performDownload(undownloaded)
+            viewModelScope.launch {
+                val latestChapters = awaitCrawlAndGetLatestChapters()
+                val undownloaded =
+                    latestChapters
+                        .filter { !it.isDownloaded }
+                        .sortedBy { it.chapterNumber }
+                        .take(count)
+                if (undownloaded.isEmpty()) return@launch
+                performDownload(undownloaded)
+            }
         }
 
         fun downloadAll() {
-            val undownloaded =
-                _state.value.chapters
-                    .filter { !it.isDownloaded }
-                    .sortedBy { it.chapterNumber }
-            if (undownloaded.isEmpty()) return
-            performDownload(undownloaded)
+            viewModelScope.launch {
+                val latestChapters = awaitCrawlAndGetLatestChapters()
+                val undownloaded =
+                    latestChapters
+                        .filter { !it.isDownloaded }
+                        .sortedBy { it.chapterNumber }
+                if (undownloaded.isEmpty()) return@launch
+                performDownload(undownloaded)
+            }
         }
 
         fun downloadRange(
             from: Int,
             to: Int,
         ) {
-            val chapters =
-                _state.value.chapters
-                    .filter { it.chapterNumber in from..to && !it.isDownloaded }
-                    .sortedBy { it.chapterNumber }
-            if (chapters.isEmpty()) return
-            performDownload(chapters)
+            viewModelScope.launch {
+                val latestChapters = awaitCrawlAndGetLatestChapters()
+                val chapters =
+                    latestChapters
+                        .filter { it.chapterNumber in from..to && !it.isDownloaded }
+                        .sortedBy { it.chapterNumber }
+                if (chapters.isEmpty()) return@launch
+                performDownload(chapters)
+            }
         }
 
         /**
@@ -391,5 +551,33 @@ class StoryDetailViewModel
 
         companion object {
             private val CHAPTER_URL_REGEX = Regex("/chuong-\\d+(-[A-Za-z0-9_!-]+)?")
+
+            fun filterAndSortChapters(
+                allChapters: List<Chapter>,
+                query: String,
+                isDescending: Boolean,
+                limit: Int,
+            ): Pair<ImmutableList<Chapter>, Boolean> {
+                val filtered =
+                    if (query.isBlank()) {
+                        allChapters
+                    } else {
+                        val normalized = query.trim().lowercase()
+                        allChapters.filter { chapter ->
+                            chapter.title.lowercase().contains(normalized) ||
+                                chapter.chapterNumber.toString() == normalized ||
+                                "chương ${chapter.chapterNumber}".contains(normalized)
+                        }
+                    }
+                val sorted =
+                    if (isDescending) {
+                        filtered.sortedByDescending { it.chapterNumber }
+                    } else {
+                        filtered.sortedBy { it.chapterNumber }
+                    }
+                val paged = sorted.take(limit).toImmutableList()
+                val canLoadMore = paged.size < sorted.size
+                return Pair(paged, canLoadMore)
+            }
         }
     }

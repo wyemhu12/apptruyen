@@ -524,14 +524,20 @@ fun SearchScreen(
                     }
                 }
                 state.results.isNotEmpty() -> {
+                    val animatedKeys = remember { mutableSetOf<String>() }
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         itemsIndexed(state.results, key = { _, it -> "${it.sourceId}:${it.id}" }) { index, story ->
-                            var visible by remember { mutableStateOf(false) }
-                            LaunchedEffect(Unit) { visible = true }
+                            val storyKey = "${story.sourceId}:${story.id}"
+                            val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
+                            var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
+                            LaunchedEffect(storyKey) {
+                                animatedKeys.add(storyKey)
+                                visible = true
+                            }
 
                             AnimatedVisibility(
                                 visible = visible,
@@ -952,6 +958,8 @@ private fun SearchHistorySection(
     onDeleteItem: (String) -> Unit,
     onClearAll: () -> Unit,
 ) {
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+
     Row(
         modifier =
             Modifier
@@ -965,9 +973,38 @@ private fun SearchHistorySection(
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        TextButton(onClick = onClearAll) {
+        TextButton(onClick = { showClearConfirmDialog = true }) {
             Text("Xóa tất cả", style = MaterialTheme.typography.labelSmall)
         }
+    }
+
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = { Text("Xóa toàn bộ lịch sử") },
+            text = {
+                Text("Bạn có chắc chắn muốn xóa toàn bộ lịch sử tìm kiếm không? Hành động này không thể hoàn tác.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onClearAll()
+                        showClearConfirmDialog = false
+                    },
+                    colors =
+                        ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                ) {
+                    Text("Xóa tất cả")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) {
+                    Text("Hủy")
+                }
+            },
+        )
     }
 
     LazyColumn(

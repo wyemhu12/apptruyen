@@ -68,7 +68,7 @@ class ScraperCircuitBreaker(
     fun checkPermission(sourceId: String) {
         val state = getState(sourceId)
         if (state == State.OPEN) {
-            val circuit = circuits[sourceId]!!
+            val circuit = circuits[sourceId] ?: return
             val retryAfter =
                 synchronized(circuit) {
                     resetTimeoutMs - (System.currentTimeMillis() - circuit.lastFailureTime)

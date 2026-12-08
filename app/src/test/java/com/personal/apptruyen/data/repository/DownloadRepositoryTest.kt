@@ -46,6 +46,7 @@ class DownloadRepositoryTest {
     private lateinit var chapterDao: ChapterDao
     private lateinit var progressDao: ReadingProgressDao
     private lateinit var transactionRunner: DatabaseTransactionRunner
+    private lateinit var authRepository: ISourceAuthRepository
     private lateinit var source: StorySource
     private lateinit var downloadRepository: DownloadRepository
     private val persistedChapters = mutableListOf<Triple<String, Int, String>>()
@@ -63,7 +64,9 @@ class DownloadRepositoryTest {
         chapterDao = mockk(relaxed = true)
         progressDao = mockk(relaxed = true)
         transactionRunner = mockk()
+        authRepository = mockk(relaxed = true)
         source = mockk(relaxed = true)
+        every { source.sourceId } returns "sstruyen"
         every { source.baseUrl } returns "https://sstruyen.pics"
 
         coEvery { chapterDao.saveChapterContent(any(), any(), any(), any(), any(), any()) } answers {
@@ -82,6 +85,7 @@ class DownloadRepositoryTest {
                 chapterDao = chapterDao,
                 progressDao = progressDao,
                 transactionRunner = transactionRunner,
+                authRepository = authRepository,
             )
     }
 
@@ -637,6 +641,7 @@ class DownloadRepositoryTest {
                 chapterDao,
                 progressDao,
                 transactionRunner,
+                authRepository,
             ).apply {
                 wikidichDelayProvider = { 16_000L }
             }
@@ -670,5 +675,31 @@ class DownloadRepositoryTest {
         assertEquals(62_000L, scheduler.currentTime)
         coVerify(exactly = 4) { wikiSource.getChapterContentWithTitle(c1.url) }
         coVerify(exactly = 3) { wikiSource.getChapterContentWithTitle(c2.url) }
+    }
+
+    @Test
+    fun `downloadChapters calls authRepository markLoginRequired when LoginRequiredException occurs`() {
+        val wikiSource = mockk<StorySource>(relaxed = true)
+        every { wikiSource.sourceId } returns "wikidich"
+        every { wikiSource.baseUrl } returns "https://wikicv.org"
+        val wikiRepo =
+            DownloadRepository(
+                setOf(source, wikiSource),
+                storyDao,
+                chapterDao,
+                progressDao,
+                transactionRunner,
+                authRepository,
+            )
+        val c1 = Chapter("s1", 1, "Chương 1", "https://wikicv.org/truyen/s1/c1")
+        coEvery { wikiSource.getChapterContentWithTitle(c1.url) } throws
+            ScraperException.LoginRequiredException("wikidich")
+
+        assertThrows(ScraperException.LoginRequiredException::class.java) {
+            runTest {
+                wikiRepo.downloadChapters("s1", listOf(c1)).toList()
+            }
+        }
+        io.mockk.verify(exactly = 1) { authRepository.markLoginRequired("wikidich") }
     }
 }

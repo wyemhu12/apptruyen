@@ -1,6 +1,8 @@
 # Kế Hoạch Triển Khai (`docs/plans/`)
 
-Thư mục này lưu các kế hoạch triển khai (Implementation Plans) cho mọi task tính năng, refactor hoặc sửa lỗi phức tạp của **AppTruyen**. Plan do subagent `@planner` soạn và Lead Reviewer (Claude Code CLI, hoặc `@reviewer` khi CLI không dùng được) phê duyệt trước khi code. Quy trình chi tiết: [`.agents/rules/05-plan-review.md`](../../.agents/rules/05-plan-review.md).
+Thư mục này lưu các kế hoạch triển khai (Implementation Plans) cho mọi task tính năng, refactor hoặc sửa lỗi phức tạp của **AppTruyen**. Plan do subagent `@planner` soạn theo cấu trúc **10 mục H2**, xác minh bằng `node scripts/verify-plan.mjs <plan>`, và được `@reviewer` (`Critic Floor >= 3`, kèm Independent Critic Pass khi `CRITIC_REQUIRED yes`) thẩm định trước khi code. Quy trình chi tiết: [`.agents/rules/05-plan-review.md`](../../.agents/rules/05-plan-review.md).
+
+> **Lưu ý lịch sử**: 24 kế hoạch trước ngày `2026-12-08` là snapshot lịch sử bất biến (`Completed` / `Superseded` dùng header blockquote `> **Trạng thái**:`). `plan-scope.js` hỗ trợ tương thích ngược cả hai định dạng; mọi kế hoạch mới áp dụng template **10 mục H2** và header bullet `- **Status**:` ở cuối trang này.
 
 Spec/thiết kế (nếu có) đặt ở [`docs/specs/`](../specs/).
 
@@ -11,14 +13,14 @@ Spec/thiết kế (nếu có) đặt ở [`docs/specs/`](../specs/).
 
 ## Code Freeze & Trạng Thái Phê Duyệt
 
-- Code Freeze Guard (`.agents/scripts/code-freeze-guard.js`) quản lý trạng thái đóng băng code dựa trên tất cả các plan trong thư mục này (trừ `README.md`).
-- Codebase được mở khóa khi và chỉ khi:
-  1. KHÔNG có plan nào ở trạng thái blocking (`Draft`, `Ready for Review`, hoặc thiếu header/thẻ không hợp lệ).
-  2. Có ít nhất một plan ở trạng thái mở khóa: header là `Approved` hoặc `In Progress`, và dòng không trống cuối cùng là `[PLAN_APPROVED]`.
-- Plan kết thúc được chuyển sang `Completed`, plan hủy/thay thế chuyển sang `Superseded` (trạng thái đóng, không gây freeze).
-- Kiểm tra trạng thái mở khóa độc lập qua lệnh:
+- Code Freeze Guard (`scripts/code-freeze-guard.mjs` → `.agents/scripts/{code-freeze-guard,guard-paths,command-policy,plan-scope}.js`) quản lý trạng thái đóng băng code dựa trên toàn bộ plan trong thư mục này (trừ `README.md`).
+- Codebase được mở khóa (chỉ cho các file không nhạy cảm khai báo bằng bullet `- \`[NEW|MODIFY|DELETE]\` \`<path>\`` trong `## Technical Plan`) khi và chỉ khi:
+  1. KHÔNG có plan nào ở trạng thái blocking (`Draft`, `Ready for Review`, `Awaiting Critic`, `Changes Requested`, `In Progress`, hoặc thiếu header/thẻ cuối).
+  2. Có ít nhất một plan thỏa mãn điều kiện kép: header là `Approved` VÀ dòng không trống cuối cùng là `[PLAN_APPROVED]`.
+- Khi hoàn tất, đổi đúng dòng trạng thái header sang `Completed` (1 chunk duy nhất — `[APPROVED_PLAN_LOCKED]` khóa thân plan) để tự động tái đóng băng repo.
+- Xác minh cấu trúc plan mới và kiểm tra kích hoạt Independent Critic Pass:
   ```powershell
-  node .agents/scripts/plan-approval.js status
+  node scripts/verify-plan.mjs docs/plans/YYYY-MM-DD-<task>-implementation-plan.md
   ```
 
 ## Bảng Trạng Thái
@@ -45,74 +47,72 @@ Spec/thiết kế (nếu có) đặt ở [`docs/specs/`](../specs/).
 | 2026-10-28 | [Bộ lọc đơn nguồn đồng bộ 2 chiều, chuẩn hóa 19 thể loại & tìm kiếm Wikidich, chống nhảy cóc chương khi tải](./2026-10-28-single-source-filter-wikidich-search-and-download-retry-implementation-plan.md) | `Completed` | (Rev 6) Đơn nguồn hoạt động (`SourceIds.resolveSingleSource`, `observeActiveSource`/`setActiveSource`) đồng bộ 2 chiều giữa Cài đặt/Tìm kiếm/Khám phá; chuẩn hóa 19 thể loại `Loại hình` (`genre=<24-hex>`) + 7 nhãn `NON_MALE_WIKIDICH_GENDERS` và tìm kiếm server-side có phân trang trên `WikidichScraper`; nâng `MAX_RETRY_ATTEMPTS = 3` (exponential backoff), tách `persistDownloadedChapter`, thêm `retryPass` cuối phiên trong `DownloadRepository` và `.sortedBy { it.chapterNumber }` trong `StoryDetailViewModel`. |
 | 2026-10-30 | [Gỡ bỏ nguồn Tàng Thư Viện (tangthuvien)](./2026-10-30-remove-tangthuvien-source-implementation-plan.md) | `Completed` | (Rev 2) Xóa `TangThuVienScraper` & `TangThuVienScraperTest`, gỡ `bindTangThuVien` khỏi `ScraperModule`, chặn `tangthuvien.org`/`tangthuvien.vn` trong `WebViewContentLoader.ALLOWED_DOMAINS` và `CoilImageInterceptor.BLOCKED_IMAGE_HOSTS`, chuyển `DEFAULT_SINGLE_SOURCE` sang `"sstruyen"`, đưa `"tangthuvien"` vào `DEPRECATED_SOURCES`, và bổ sung `deprecatedSourceIdForUrl` trong `StoryRepository.findCachedStory` bảo toàn 100% đọc offline. |
 | 2026-10-30 | [Thay chữ phân biệt hoa thường & Thiết kế lại giao diện Từ điển thay chữ](./2026-10-30-text-replacement-case-sensitivity-and-dictionary-ui-implementation-plan.md) | `Completed` | (Rev 2) Thêm `TextReplacementItem(from, to, caseSensitive = false)` (`ignoreCase = !item.caseSensitive`), khóa nguyên tử `storyReplacementMutex` & `dataStore.edit` kèm `expected` chống TOCTOU, và shared UI `TextReplacementDictionaryDialog` (SummarySection + bảng "Từ điển" 4 cột có tìm kiếm + hộp thoại "Thông tin" có preview động), rút gọn `ReaderSettingsPanel.kt` xuống 531 dòng. |
+| 2026-11-01 | [Hiển thị số chương đã tải trong màn hình Chi tiết truyện & Phần tải truyện](./2026-11-01-show-downloaded-chapter-count-in-detail-implementation-plan.md) | `Completed` | (Rev 2) Bổ sung `downloadedChapterCount`, `effectiveTotalChapters`, `downloadedSummaryText` vào `StoryDetailViewModel.DetailState` (lắng nghe Room DB qua `observeChapters`), tạo `DownloadedChaptersStatusBanner.kt` dưới nút `"Tải khoảng"` / `"Tải tất cả"`, hiển thị số chương đã tải trong `DownloadRangeDialog`, `HeroSection` và tiêu đề `"Danh sách chương"`, đồng bộ `isDownloaded` trong `StoryRepository.mergeAndInsertChapters`. |
+| 2026-11-02 | [Tự động bỏ qua lời tác giả / phần cảm ơn ở cuối chương khi nghe TTS (Hướng 1 + Hướng 2)](./2026-11-02-tts-skip-author-note-implementation-plan.md) | `Completed` | (Rev 4) Bộ lọc `util/TtsAuthorNoteSkipHelper.kt` cắt đuôi chương TTS ở vùng đáy (25% cuối, min 3 max 12, giữ `index >= 1`) gồm Nhóm A1/A2, Nhóm B (đường kẻ có điều kiện lời tác giả theo sau + neo nội dung `normalizeForAnchor` khi bật auto-format), Nhóm C/D có ranh giới từ + negative lookbehind + guard thoại; đồng bộ `appliedTtsParagraphCount` & `isReloadingTtsForSeek` với `TtsService`; `StoryTtsEndSkipConfig` trong `SettingsDataStore` + `mergeStoryConfigsJson` cho Backup/Restore ZIP; UI bật/tắt trong `SettingsScreen` & `TtsAuthorNoteSkipSection.kt`, kèm 20 unit tests (`TC-01`..`TC-20`). |
+| 2026-11-03 | [Khắc phục lỗi Logic Audit, Tối ưu độ mượt 60/120fps & Cải thiện UX (`UX-1`, `UX-5`, `UX-6`)](./2026-11-03-audit-fixes-smoothness-and-ux-improvements-implementation-plan.md) | `Completed` | (Rev 2) Khắc phục 7 nhóm lỗi logic (`L1`–`L7`: bảo vệ `onCleared`, `setContentPaused` & `updateContentPreservingState` cho TTS, chờ `crawlJob` trước khi tải & sửa `displayedChapterLimit`, `totalChaptersRead` trên Thống kê, `GenreCacheSnapshot` + `circuitBreaker` fallback, `markLoginRequired` khi tải ngầm, xóa mở rộng tiếng Anh trong `TtsTextPreprocessor`), tối ưu độ mượt (`S1`–`S4`: auto-scroll `withFrameNanos` + `dispatchRawDelta`, `contentType`, cache `PathEffect`, `animatedKeys`), và bổ sung Chọn giọng đọc TTS tiếng Việt (`UX-1`), Đảo chiều & Tìm nhanh chương (`UX-5`), Hộp thoại xác nhận xóa (`UX-6`). |
+| 2026-11-08 | [Điều khiển TTS bằng nhấn đúp phím âm lượng khi tắt màn hình](./2026-11-08-volume-double-press-tts-controls-implementation-plan.md) | `Completed` | (Rev 3) Nhấn đúp Volume Up để qua chương, nhấn đúp Volume Down để tạm dừng/tiếp tục khi tắt màn hình bỏ túi (`TtsPocketModePolicy` + `TtsVolumeDoublePressController` với `holdGuardDelayMs = 80ms` chống giữ phím auto-repeat); nhấn đơn tăng/giảm âm lượng bình thường; rung phản hồi nhẹ (`TtsHapticFeedbackHelper`) và công tắc trong Cài đặt. |
+| 2026-12-08 | [Cập nhật Hệ thống Rules, Agents, Skills & Governance theo chuẩn TaktWake](./2026-12-08-adopt-taktwake-governance-implementation-plan.md) | `Completed` | (Rev 3) Chuyển sang Gemini-Native MAS (`model: inherit`) + Independent Critic Pass (`Critic Floor >= 3`), tinh gọn `AGENTS.md` + 7 rules (`always_on` < 18.000 ký tự) + 3 subagents + 4 skills `apptruyen-*` đúng domain AppTruyen (2 nguồn SsTruyện & Wikidich), tách Code Freeze Guard thành 4 ESM modules + vá Read Guard trong `hooks.json` + bổ sung `scripts/verify-plan.mjs` & `scripts/verify-docs.mjs` + job CI `governance` và 5 bộ `node:test`. |
+
 
 ---
 
-## Template
+## Template (Chuẩn 10 Mục H2 — Xác Minh Bởi `scripts/verify-plan.mjs`)
 
-BẮT BUỘC tuân thủ định dạng header chặt: H1 là dòng không trống đầu tiên của file, theo liền sau là khối blockquote header:
+BẮT BUỘC tuân thủ định dạng header chặt: H1 là dòng không trống đầu tiên của file, theo liền sau là khối metadata bullet `- **Status**:`:
 
 ```markdown
-# Kế hoạch triển khai: <Tên task>
+# Plan: <Task Title>
 
-> **Trạng thái**: Ready for Review
-> **Revision**: 1
-> **Ngày tạo**: YYYY-MM-DD
-> **Planner**: @planner ([PLANNER_MODEL: <model>])
+- **Status**: Ready for Review
+- **Revision**: 1
+- **Date**: YYYY-MM-DD
+- **Planner**: @planner ([PLANNER_MODEL: <active-model>])
+
+## Goal
+
+## Out of Scope
+
+## Skills Loaded & Applied
+
+- `apptruyen-investigate`: ...
+
+## Assumptions & Dependencies
+
+- `[SRC]` `path/to/File.kt:10-25`: ...
+
+## Verified Versions
+
+| Library | Current | Proposed | Latest Verified | Source URL | Compatible |
+| :--- | :--- | :--- | :--- | :--- | :---: |
+
+## Caller-First Design Sketch
 
 ## Technical Plan
 
-### 1. Mục Tiêu (Goal) & Out of Scope (What We're NOT Doing)
+- `[NEW]` `app/src/main/java/com/personal/apptruyen/...`
+- `[MODIFY]` `app/src/main/java/com/personal/apptruyen/...`
 
-### 2. Pre-Work Reading & Skills Loaded & Applied
+### Steps
+- [ ] Step 1: ...
+- [ ] Step 2: ...
 
-- `AGENTS.md`, `.agents/rules/00-core.md`, `.agents/rules/02-quality.md`, ...
-- Bảng `SKILL.md` đã đọc và áp dụng: ...
+## Risks → Technical Controls
 
-### 3. Assumptions & Cross-Task Dependencies
+| Risk | Severity | Technical Control |
+| :--- | :---: | :--- |
 
-### 4. Verified Versions Table
+## Verification Plan
 
-| Thư viện | Version hiện tại | Version đề xuất | Latest đã xác minh | Nguồn URL | Tương thích? |
-| -------- | ---------------- | --------------- | ------------------ | --------- | ------------ |
+- Unit tests: `app/src/test/java/com/personal/apptruyen/...Test.kt`
+- Commands: `.\gradlew.bat ktlintCheck; .\gradlew.bat :app:lint; .\gradlew.bat testDebugUnitTest; .\gradlew.bat assembleDebug`
+- Wiring Probe & Negative Probe (if adding rule/guard/validation): ...
 
-### 5. Files Cần Chỉnh Sửa / Tạo Mới & Caller-First Design Sketch
+## Test Contract
 
-| Nhãn       | File | Tầng | Ghi chú (file nhạy cảm → lý do) |
-| ---------- | ---- | ---- | ------------------------------- |
-| `[NEW]`    |      |      |                                 |
-| `[MODIFY]` |      |      |                                 |
-
-### 6. Các Bước Thực Hiện
-
-- [ ] Bước 1: ...
-- [ ] Bước 2: ...
-- [ ] Bước 3: ...
-- [ ] Bước 4: ...
-- [ ] Bước 5: ...
-
-### 7. Test Contract
-
-| # | Hành vi (ngôn ngữ nghiệp vụ) | Input | Kết quả mong đợi / thông báo lỗi tiếng Việt |
-| - | ---------------------------- | ----- | ------------------------------------------- |
-
-### 8. Verification Plan
-
-- Unit test: `app/src/test/java/com/personal/apptruyen/...Test.kt`
-- Lệnh: `.\gradlew.bat ktlintCheck; .\gradlew.bat testDebugUnitTest; .\gradlew.bat assembleDebug`
-- Kiểm thử thủ công trên thiết bị: ...
-- Wiring Probe & Negative Probe (nếu thêm rule/guard/validation): ...
-
-### 9. Rủi Ro & Phòng Ngừa
-
-| Rủi ro | Mức (Cao/TB/Thấp) | Technical control |
-| ------ | ----------------- | ----------------- |
-
-### 10. Cập Nhật Docs
-
-- `docs/changelog.md`: ...
+| # | Behavior | Input | Expected Outcome / Vietnamese Error |
+| :--- | :--- | :--- | :--- |
 
 ## Audit History
 
-<!-- Reviewer chỉ append "### Audit Run N" ở dưới. Không sửa phần Technical Plan. -->
+<!-- Reviewer appends "### Audit Run N" below. Do not edit sections above. -->
 ```

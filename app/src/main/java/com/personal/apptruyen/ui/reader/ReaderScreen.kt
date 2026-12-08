@@ -3,12 +3,10 @@ package com.personal.apptruyen.ui.reader
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.*
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -187,20 +185,29 @@ fun ReaderScreen(
         }
     }
 
-    // [MED-02] Auto-scroll — tự động dừng khi chạm đáy chương
+    // [MED-02] Auto-scroll — VSYNC-aligned mượt mà, tự động dừng khi chạm đáy chương
     if (state.autoScrollEnabled && !state.showSettings && !state.showChapterList && !state.isLoading) {
         LaunchedEffect(state.autoScrollSpeed, state.autoScrollEnabled, state.currentChapterNumber) {
+            val speedPxPerSec = state.autoScrollSpeed * 24f // Tương đương speed * 1.2f / 50ms
+            var lastFrameTimeNanos = 0L
             while (isActive) {
+                withFrameNanos { frameTimeNanos ->
+                    if (listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward) {
+                        viewModel.onIntent(ReaderIntent.ToggleAutoScroll)
+                        return@withFrameNanos
+                    }
+                    if (lastFrameTimeNanos != 0L) {
+                        val dt = (frameTimeNanos - lastFrameTimeNanos) / 1_000_000_000f
+                        if (!listState.isScrollInProgress) {
+                            val delta = speedPxPerSec * dt
+                            listState.dispatchRawDelta(delta)
+                        }
+                    }
+                    lastFrameTimeNanos = frameTimeNanos
+                }
                 if (listState.layoutInfo.totalItemsCount > 0 && !listState.canScrollForward) {
-                    viewModel.onIntent(ReaderIntent.ToggleAutoScroll)
                     break
                 }
-                val pixelsPerTick = state.autoScrollSpeed * 1.2f
-                listState.animateScrollBy(
-                    pixelsPerTick,
-                    tween(durationMillis = 50, easing = LinearEasing),
-                )
-                delay(50)
             }
         }
     }
@@ -414,6 +421,12 @@ fun ReaderScreen(
                 autoScrollEnabled = state.autoScrollEnabled,
                 autoScrollSpeed = state.autoScrollSpeed,
                 pokemonLookupEnabled = state.pokemonLookupEnabled,
+                ttsSkipAuthorNoteEnabled = state.ttsSkipAuthorNoteEnabled,
+                storyTtsEndSkipConfig = state.storyTtsEndSkipConfig,
+                ttsSkippedParagraphCount = state.ttsSkippedParagraphCount,
+                availableVoices = ttsState.availableVoices,
+                selectedVoiceName = state.selectedVoiceName.ifBlank { ttsState.currentVoiceName },
+                onSelectTtsVoice = { viewModel.onIntent(ReaderIntent.SetTtsVoice(it)) },
                 onBrightnessChange = { value ->
                     brightness = value.coerceIn(0.01f, 1f)
                 },
@@ -423,6 +436,17 @@ fun ReaderScreen(
                 onToggleTextReplacement = { viewModel.onIntent(ReaderIntent.ToggleTextReplacement) },
                 onToggleAutoFormat = { viewModel.onIntent(ReaderIntent.ToggleAutoFormat) },
                 onTogglePokemonLookup = { viewModel.onIntent(ReaderIntent.TogglePokemonLookup) },
+                onToggleTtsSkipAuthorNote = { viewModel.onIntent(ReaderIntent.ToggleTtsSkipAuthorNote) },
+                onToggleStoryTtsEndSkip = { viewModel.onIntent(ReaderIntent.ToggleStoryTtsEndSkip) },
+                onSetStoryTtsSkipLastParagraphs = {
+                    viewModel.onIntent(ReaderIntent.SetStoryTtsSkipLastParagraphs(it))
+                },
+                onAddStoryTtsCustomMarker = {
+                    viewModel.onIntent(ReaderIntent.AddStoryTtsCustomMarker(it))
+                },
+                onRemoveStoryTtsCustomMarker = {
+                    viewModel.onIntent(ReaderIntent.RemoveStoryTtsCustomMarker(it))
+                },
                 onLineSpacingChange = { viewModel.onIntent(ReaderIntent.SetLineSpacing(it)) },
                 onFontFamilyChange = { viewModel.onIntent(ReaderIntent.SetFontFamily(it)) },
                 onToggleStoryReplacements = { viewModel.onIntent(ReaderIntent.ToggleStoryReplacements) },
@@ -646,7 +670,7 @@ private fun ReaderContentArea(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     // Previous chapter section at top
-                    item(key = "prev_chapter_section") {
+                    item(key = "prev_chapter_section", contentType = "prev_section") {
                         PrevChapterSection(
                             hasPrevChapter = state.hasPrevChapter,
                             isLoadingPrevChapter = state.isLoadingPrevChapter,
@@ -657,7 +681,7 @@ private fun ReaderContentArea(
                     }
 
                     // Chapter title
-                    item(key = "chapter_title") {
+                    item(key = "chapter_title", contentType = "chapter_title") {
                         Text(
                             text = state.chapterTitle,
                             style =
@@ -674,6 +698,7 @@ private fun ReaderContentArea(
                     itemsIndexed(
                         items = paragraphs,
                         key = { index, _ -> "paragraph_$index" },
+                        contentType = { _, _ -> "paragraph" },
                     ) { index, paragraph ->
                         val isActive =
                             index == ttsState.currentParagraph &&

@@ -22,6 +22,7 @@ class SettingsViewModelTest {
     private lateinit var dataStore: DataStore<Preferences>
     private lateinit var backupRepository: BackupRepository
     private lateinit var authRepository: com.personal.apptruyen.data.repository.ISourceAuthRepository
+    private lateinit var ttsManager: com.personal.apptruyen.tts.TtsManager
     private lateinit var viewModel: SettingsViewModel
     private val dispatcher = UnconfinedTestDispatcher()
 
@@ -31,6 +32,12 @@ class SettingsViewModelTest {
         dataStore = mockk(relaxed = true)
         backupRepository = mockk(relaxed = true)
         authRepository = mockk(relaxed = true)
+        ttsManager = mockk(relaxed = true)
+        every { ttsManager.state } returns
+            kotlinx.coroutines.flow.MutableStateFlow(
+                com.personal.apptruyen.tts.TtsService
+                    .TtsState(),
+            )
         coEvery { authRepository.isLoggedIn(any()) } returns false
         every { authRepository.getAuthState(any()) } answers {
             kotlinx.coroutines.flow.MutableStateFlow(authRepository.isLoggedIn(firstArg()))
@@ -49,7 +56,7 @@ class SettingsViewModelTest {
             val prefs = preferencesOf()
             every { dataStore.data } returns flowOf(prefs)
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             val state = viewModel.state.first()
 
             assertEquals(1.0f, state.ttsSpeed, 0.01f)
@@ -78,7 +85,7 @@ class SettingsViewModelTest {
                 )
             every { dataStore.data } returns flowOf(customPrefs)
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             val state = viewModel.state.first()
 
             assertEquals(1.5f, state.ttsSpeed, 0.01f)
@@ -97,7 +104,7 @@ class SettingsViewModelTest {
             coEvery { authRepository.isLoggedIn("wikidich") } returns true
             every { dataStore.data } returns flowOf(preferencesOf())
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             advanceUntilIdle()
 
             val state = viewModel.state.first()
@@ -117,7 +124,7 @@ class SettingsViewModelTest {
     fun `mapBackupErrorMessage hides raw English exception message and returns Vietnamese error`() =
         runTest {
             every { dataStore.data } returns flowOf(preferencesOf())
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
 
             val rawException = java.io.IOException("Unexpected EOF at offset 128 in stream")
             assertEquals(
@@ -147,7 +154,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             val initialState = viewModel.state.first()
             assertEquals(setOf("sstruyen"), initialState.enabledSources)
             assertEquals(1, initialState.enabledSources.size)
@@ -222,7 +229,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             assertEquals(setOf("sstruyen"), viewModel.state.first().enabledSources)
 
             viewModel.selectSource("wikidich")
@@ -264,7 +271,7 @@ class SettingsViewModelTest {
             coEvery { authRepository.isLoggedIn("wikidich") } answers { authFlow.value }
             every { dataStore.data } returns flowOf(preferencesOf())
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             assertFalse(viewModel.state.first().isWikidichLoggedIn)
 
             authFlow.value = true
@@ -291,7 +298,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository)
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
             val itemA =
                 com.personal.apptruyen.util
                     .TextReplacementItem("Mây tía", "Tử Vân", false)
@@ -348,5 +355,138 @@ class SettingsViewModelTest {
                 ),
                 viewModel.state.first().customReplacements,
             )
+        }
+
+    @Test
+    fun `TC-20 ttsSkipAuthorNoteEnabled defaults to true and updates DataStore and restores backup configs`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery {
+                dataStore.updateData(any())
+            } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            advanceUntilIdle()
+
+            // Default is true
+            assertTrue(viewModel.state.first().ttsSkipAuthorNoteEnabled)
+
+            // Toggle to false
+            viewModel.setTtsSkipAuthorNoteEnabled(false)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.first().ttsSkipAuthorNoteEnabled)
+            assertEquals(
+                false,
+                prefsFlow.value[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED],
+            )
+
+            // Restore from backup via SettingsKeys.restoreSettingFromBackup
+            dataStore.updateData { current ->
+                val mutable = current.toMutablePreferences()
+                SettingsKeys.restoreSettingFromBackup(
+                    mutable,
+                    "tts_skip_author_note_enabled",
+                    "true",
+                )
+                SettingsKeys.restoreSettingFromBackup(
+                    mutable,
+                    "story_tts_end_skip_configs",
+                    """{"story-99":{"enabled":true,"skipLastParagraphs":2,"customMarkers":["Mèo Lười"]}}""",
+                )
+                mutable
+            }
+            advanceUntilIdle()
+
+            assertTrue(viewModel.state.first().ttsSkipAuthorNoteEnabled)
+            val restoredJson = prefsFlow.value[SettingsKeys.STORY_TTS_END_SKIP_CONFIGS].orEmpty()
+            val restoredMap =
+                com.personal.apptruyen.util.TtsAuthorNoteSkipHelper
+                    .parseAllStoryConfigs(restoredJson)
+            assertEquals(1, restoredMap.size)
+            assertEquals(
+                com.personal.apptruyen.util.StoryTtsEndSkipConfig(
+                    enabled = true,
+                    skipLastParagraphs = 2,
+                    customMarkers =
+                        kotlinx.collections.immutable.persistentListOf("Mèo Lười"),
+                ),
+                restoredMap["story-99"],
+            )
+        }
+
+    @Test
+    fun `setTtsVoice calls ttsManager setVoice and persists TTS_VOICE in DataStore`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel.setTtsVoice("vi-vn-x-gda-local")
+            advanceUntilIdle()
+
+            verify(exactly = 1) { ttsManager.setVoice("vi-vn-x-gda-local") }
+            assertEquals("vi-vn-x-gda-local", viewModel.state.first().ttsVoice)
+        }
+
+    @Test
+    fun `testTtsVolumeDoublePressEnabledToggle defaults to true and persists and restores from backup`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            advanceUntilIdle()
+
+            // Default is true
+            assertTrue(viewModel.state.first().ttsVolumeDoublePressEnabled)
+
+            // Toggle to false
+            viewModel.setTtsVolumeDoublePressEnabled(false)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.first().ttsVolumeDoublePressEnabled)
+            assertEquals(false, prefsFlow.value[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED])
+
+            // Restore from backup via SettingsKeys.restoreSettingFromBackup
+            dataStore.updateData { current ->
+                val mutable = current.toMutablePreferences()
+                SettingsKeys.restoreSettingFromBackup(
+                    mutable,
+                    "tts_volume_double_press_enabled",
+                    "true",
+                )
+                mutable
+            }
+            advanceUntilIdle()
+
+            assertTrue(viewModel.state.first().ttsVolumeDoublePressEnabled)
         }
 }

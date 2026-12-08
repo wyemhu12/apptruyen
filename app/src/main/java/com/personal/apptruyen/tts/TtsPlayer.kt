@@ -1,9 +1,11 @@
 package com.personal.apptruyen.tts
 
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
@@ -26,6 +28,7 @@ class TtsPlayer(
     private val onSkipNextCommand: () -> Unit,
     private val onSkipPrevCommand: () -> Unit,
     private val onSpeedPitchCommand: (Float, Float) -> Unit,
+    private val onAdjustVolumeCommand: (direction: Int, flags: Int) -> Unit = { _, _ -> },
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -36,6 +39,12 @@ class TtsPlayer(
     private var currentPitch: Float = 1.0f
     private var currentTitle: String = "Đọc Truyện"
     private var currentSubtitle: String = "TTS"
+
+    var isPocketModeActive: Boolean = false
+        private set
+
+    private var deviceVolume: Int = 0
+    private var maxVolume: Int = 15
 
     override fun getState(): State {
         val mediaMetadata =
@@ -62,21 +71,40 @@ class TtsPlayer(
                 .setMediaMetadata(mediaMetadata)
                 .build()
 
-        return State
-            .Builder()
-            .setAvailableCommands(AVAILABLE_COMMANDS)
-            .setPlayWhenReady(currentPlayWhenReady, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-            .setPlaybackState(currentPlaybackState)
-            .setPlaybackParameters(PlaybackParameters(currentSpeed, currentPitch))
-            .setAudioAttributes(
-                AudioAttributes
-                    .Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
-                    .build(),
-            ).setPlaylist(listOf(itemData))
-            .setCurrentMediaItemIndex(0)
-            .build()
+        val safeMaxVolume = maxVolume.coerceAtLeast(1)
+        val deviceInfo =
+            if (isPocketModeActive) {
+                DeviceInfo
+                    .Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE)
+                    .setMinVolume(0)
+                    .setMaxVolume(safeMaxVolume)
+                    .build()
+            } else {
+                DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_LOCAL).build()
+            }
+
+        val stateBuilder =
+            State
+                .Builder()
+                .setAvailableCommands(AVAILABLE_COMMANDS)
+                .setPlayWhenReady(currentPlayWhenReady, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setPlaybackState(currentPlaybackState)
+                .setPlaybackParameters(PlaybackParameters(currentSpeed, currentPitch))
+                .setAudioAttributes(
+                    AudioAttributes
+                        .Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                        .build(),
+                ).setDeviceInfo(deviceInfo)
+                .setPlaylist(listOf(itemData))
+                .setCurrentMediaItemIndex(0)
+
+        if (isPocketModeActive) {
+            stateBuilder.setDeviceVolume(deviceVolume.coerceIn(0, safeMaxVolume))
+        }
+
+        return stateBuilder.build()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
@@ -112,6 +140,52 @@ class TtsPlayer(
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
         onSpeedPitchCommand(playbackParameters.speed, playbackParameters.pitch)
         return Futures.immediateVoidFuture()
+    }
+
+    override fun handleIncreaseDeviceVolume(flags: Int): ListenableFuture<*> {
+        onAdjustVolumeCommand(AudioManager.ADJUST_RAISE, flags)
+        return Futures.immediateVoidFuture()
+    }
+
+    override fun handleDecreaseDeviceVolume(flags: Int): ListenableFuture<*> {
+        onAdjustVolumeCommand(AudioManager.ADJUST_LOWER, flags)
+        return Futures.immediateVoidFuture()
+    }
+
+    fun setPocketModeActive(
+        active: Boolean,
+        currentVolume: Int,
+        maxVolume: Int,
+    ) {
+        val block = {
+            val safeMax = maxVolume.coerceAtLeast(1)
+            this.isPocketModeActive = active
+            this.deviceVolume = currentVolume.coerceIn(0, safeMax)
+            this.maxVolume = safeMax
+            invalidateState()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    fun updateDeviceVolume(
+        deviceVolume: Int,
+        maxVolume: Int,
+    ) {
+        val block = {
+            val safeMax = maxVolume.coerceAtLeast(1)
+            this.deviceVolume = deviceVolume.coerceIn(0, safeMax)
+            this.maxVolume = safeMax
+            invalidateState()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
     }
 
     fun updatePlaybackState(
@@ -155,6 +229,8 @@ class TtsPlayer(
                     Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                     Player.COMMAND_GET_TIMELINE,
                     Player.COMMAND_GET_METADATA,
+                    Player.COMMAND_GET_DEVICE_VOLUME,
+                    Player.COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
                 ).build()
     }
 }

@@ -1,26 +1,13 @@
 {
   "code-freeze-guard": {
-    "enabled": true,
     "PreToolUse": [
       {
-        "matcher": "write_to_file|write_file|replace_file_content|edit_file|multi_replace_file_content|run_command",
+        "matcher": "read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|run_command",
         "hooks": [
           {
             "type": "command",
-            "command": "node scripts/code-freeze-guard.js --event pre",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "matcher": "write_to_file|write_file|replace_file_content|edit_file|multi_replace_file_content",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node scripts/code-freeze-guard.js --event post",
-            "timeout": 5
+            "command": "node ../scripts/code-freeze-guard.mjs",
+            "timeout": 10
           }
         ]
       }

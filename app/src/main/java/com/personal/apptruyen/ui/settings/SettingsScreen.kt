@@ -40,6 +40,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
     val backupState by viewModel.backupState.collectAsStateWithLifecycle()
     val backupProgressText by viewModel.backupProgressText.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -483,6 +484,130 @@ fun SettingsScreen(
                         valueRange = 0.5f..2.0f,
                         steps = 14,
                     )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    )
+
+                    // TTS Voice Picker (UX-1)
+                    var voiceMenuExpanded by remember { mutableStateOf(false) }
+                    val availableVoices = ttsState.availableVoices
+                    val currentVoiceLabel =
+                        when {
+                            state.ttsVoice.isBlank() && availableVoices.isEmpty() ->
+                                "Mặc định hệ thống (Mở trình đọc để tải danh sách giọng máy)"
+                            state.ttsVoice.isBlank() -> "Mặc định hệ thống"
+                            else -> state.ttsVoice
+                        }
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        Text("Giọng đọc tiếng Việt", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        ExposedDropdownMenuBox(
+                            expanded = voiceMenuExpanded,
+                            onExpandedChange = { voiceMenuExpanded = !voiceMenuExpanded },
+                        ) {
+                            OutlinedTextField(
+                                value = currentVoiceLabel,
+                                onValueChange = {},
+                                readOnly = true,
+                                singleLine = true,
+                                trailingIcon = {
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = voiceMenuExpanded)
+                                },
+                                modifier =
+                                    Modifier
+                                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                        .fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            ExposedDropdownMenu(
+                                expanded = voiceMenuExpanded,
+                                onDismissRequest = { voiceMenuExpanded = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Mặc định hệ thống") },
+                                    onClick = {
+                                        viewModel.setTtsVoice("")
+                                        voiceMenuExpanded = false
+                                    },
+                                )
+                                availableVoices.forEach { voiceName ->
+                                    DropdownMenuItem(
+                                        text = { Text(voiceName) },
+                                        onClick = {
+                                            viewModel.setTtsVoice(voiceName)
+                                            voiceMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    )
+
+                    // Skip author note at end of chapter when reading TTS
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Bỏ qua lời tác giả cuối chương", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Tự động bỏ phần PS, cảm ơn donate, cầu phiếu ở cuối chương khi nghe TTS",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.ttsSkipAuthorNoteEnabled,
+                            onCheckedChange = { viewModel.setTtsSkipAuthorNoteEnabled(it) },
+                        )
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                    )
+
+                    // Volume double-press controls when screen is off
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Điều khiển bằng phím âm lượng khi tắt màn hình",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "Nhấn đúp Tăng âm lượng để qua chương, nhấn đúp Giảm âm lượng để tạm dừng/phát khi tắt màn hình bỏ túi",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.ttsVolumeDoublePressEnabled,
+                            onCheckedChange = { viewModel.setTtsVolumeDoublePressEnabled(it) },
+                        )
+                    }
                 }
             }
 

@@ -1,7 +1,10 @@
 package com.personal.apptruyen.tts
 
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -12,10 +15,14 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.KeyEvent
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
@@ -23,6 +30,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.personal.apptruyen.MainActivity
 import com.personal.apptruyen.R
+import com.personal.apptruyen.data.local.SettingsKeys
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,8 +39,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import timber.log.Timber
 import java.util.Locale
+import javax.inject.Inject
 
 /**
  * Media3 [MediaSessionService] cho phát âm thanh TTS chạy nền.
@@ -75,6 +87,9 @@ class TtsService : MediaSessionService() {
         private const val WAKE_LOCK_TIMEOUT_MS = 60 * 60 * 1000L
     }
 
+    @Inject
+    lateinit var dataStore: DataStore<Preferences>
+
     private val binder = TtsBinder()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -93,6 +108,32 @@ class TtsService : MediaSessionService() {
     private lateinit var ttsPlayer: TtsPlayer
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+
+    private var isVolumeDoublePressEnabled: Boolean = true
+    private var isScreenReceiverRegistered: Boolean = false
+    private var volumeDebounceRunnable: Runnable? = null
+    private lateinit var hapticFeedbackHelper: TtsHapticFeedbackHelper
+    private lateinit var volumeController: TtsVolumeDoublePressController
+
+    private val screenStateReceiver =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context?,
+                intent: Intent?,
+            ) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        refreshPocketMode()
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        if (::volumeController.isInitialized) {
+                            volumeController.onScreenStateChanged(true)
+                        }
+                        refreshPocketMode()
+                    }
+                }
+            }
+        }
 
     // Silent MediaPlayer giữ định tuyến nút bấm tai nghe Bluetooth về process của ứng dụng
     private var silentPlayer: MediaPlayer? = null
@@ -115,13 +156,86 @@ class TtsService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         audioManager = getSystemService(AudioManager::class.java)
+        hapticFeedbackHelper = TtsHapticFeedbackHelper(this)
+        volumeController =
+            TtsVolumeDoublePressController(
+                timeProvider = SystemClock::uptimeMillis,
+                scheduleAction = { delayMs, action ->
+                    volumeDebounceRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val runnable = Runnable { action() }
+                    volumeDebounceRunnable = runnable
+                    mainHandler.postDelayed(runnable, delayMs)
+                },
+                cancelScheduled = {
+                    volumeDebounceRunnable?.let { mainHandler.removeCallbacks(it) }
+                    volumeDebounceRunnable = null
+                },
+                onDoublePressUp = { skipNext() },
+                onDoublePressDown = {
+                    when (TtsPocketModePolicy.resolveDoublePressDownAction(stateMachine.state)) {
+                        TtsPocketModePolicy.DoublePressDownAction.PAUSE -> pause()
+                        TtsPocketModePolicy.DoublePressDownAction.PLAY -> play()
+                        TtsPocketModePolicy.DoublePressDownAction.NONE -> Unit
+                    }
+                },
+                onSinglePressAdjustVolume = { direction, flags ->
+                    audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, flags)
+                    if (::ttsPlayer.isInitialized) {
+                        val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                        val curVol = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).coerceIn(0, maxVol)
+                        ttsPlayer.updateDeviceVolume(curVol, maxVol)
+                    }
+                },
+                isScreenOff = {
+                    val pm = getSystemService(POWER_SERVICE) as? PowerManager
+                    pm != null && !pm.isInteractive
+                },
+                isSessionActive = { TtsPocketModePolicy.isSessionActive(stateMachine.state) },
+                isFeatureEnabled = { isVolumeDoublePressEnabled },
+                onHapticFeedback = { hapticFeedbackHelper.vibrateDoublePressFeedback() },
+            )
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider(this).apply {
                 setSmallIcon(R.drawable.ic_notification)
             },
         )
         setupMediaSession()
+        registerScreenStateReceiver()
+        observeVolumeDoublePressSetting()
         initTts()
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (isScreenReceiverRegistered) return
+        try {
+            val filter =
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                }
+            ContextCompat.registerReceiver(
+                this,
+                screenStateReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            isScreenReceiverRegistered = true
+        } catch (e: Exception) {
+            Timber.w(e, "Failed to register screenStateReceiver")
+        }
+    }
+
+    private fun observeVolumeDoublePressSetting() {
+        if (!::dataStore.isInitialized) return
+        serviceScope.launch {
+            dataStore.data
+                .map { it[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] ?: true }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    isVolumeDoublePressEnabled = enabled
+                    refreshPocketMode()
+                }
+        }
     }
 
     override fun onStartCommand(
@@ -136,6 +250,16 @@ class TtsService : MediaSessionService() {
     override fun onDestroy() {
         serviceScope.cancel()
         mediaButtonHandler.removeCallbacks(mediaButtonRunnable)
+        if (::volumeController.isInitialized) {
+            volumeController.reset()
+        }
+        if (isScreenReceiverRegistered) {
+            try {
+                unregisterReceiver(screenStateReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            isScreenReceiverRegistered = false
+        }
         stopSilentPlayer()
         abandonAudioFocus()
         releaseWakeLock()
@@ -333,6 +457,57 @@ class TtsService : MediaSessionService() {
         syncPlayerState()
     }
 
+    /**
+     * Nạp nội dung chương mới ở trạng thái tạm dừng (isPaused = true) khi người dùng chuyển chương lúc đang pause.
+     * Không gọi stop() để giữ nguyên thanh điều khiển TTS và phiên Media3.
+     */
+    fun setContentPaused(
+        text: String,
+        chapterTitle: String = "",
+    ) {
+        tts?.stop()
+        paragraphs = TtsManager.splitIntoParagraphs(text)
+        currentIndex = 0
+        _state.value =
+            _state.value.copy(
+                currentParagraph = 0,
+                totalParagraphs = paragraphs.size,
+                isPlaying = false,
+                isPaused = true,
+                chapterTitle = chapterTitle,
+            )
+        stateMachine.onPauseRequested()
+        syncPlayerState()
+    }
+
+    /**
+     * Cập nhật nội dung chương tại chỗ khi người dùng thay đổi cài đặt xử lý văn bản (AutoFormat, TextReplacement, SkipAuthorNote)
+     * mà không gọi stop(), bảo toàn vị trí đoạn hiện tại và trạng thái isPlaying / isPaused.
+     */
+    fun updateContentPreservingState(
+        text: String,
+        chapterTitle: String = "",
+        targetIndex: Int,
+    ) {
+        val wasPlaying = _state.value.isPlaying
+        val wasPaused = _state.value.isPaused
+        tts?.stop()
+        paragraphs = TtsManager.splitIntoParagraphs(text)
+        currentIndex = targetIndex.coerceIn(0, (paragraphs.size - 1).coerceAtLeast(0))
+        _state.value =
+            _state.value.copy(
+                currentParagraph = currentIndex,
+                totalParagraphs = paragraphs.size,
+                isPlaying = wasPlaying,
+                isPaused = wasPaused,
+                chapterTitle = chapterTitle,
+            )
+        syncPlayerState()
+        if (wasPlaying) {
+            speakCurrent()
+        }
+    }
+
     fun play() {
         if (paragraphs.isEmpty()) return
         if (!stateMachine.onPlayRequested()) {
@@ -440,7 +615,15 @@ class TtsService : MediaSessionService() {
             pendingVoice = voiceName
             return
         }
-        if (voiceName.isBlank()) return
+        if (voiceName.isBlank()) {
+            try {
+                tts?.defaultVoice?.let { tts?.voice = it }
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to reset default voice")
+            }
+            _state.value = _state.value.copy(currentVoiceName = "")
+            return
+        }
         try {
             val voice = tts?.voices?.find { it.name == voiceName }
             if (voice != null) {
@@ -596,6 +779,9 @@ class TtsService : MediaSessionService() {
                     setSpeed(speed)
                     setPitch(pitch)
                 },
+                onAdjustVolumeCommand = { direction, flags ->
+                    handlePocketVolumeAdjust(direction, flags)
+                },
             )
 
         val openIntent =
@@ -706,8 +892,49 @@ class TtsService : MediaSessionService() {
                 title = currentState.chapterTitle.ifBlank { "Đọc Truyện" },
                 subtitle = subtitle,
             )
+            refreshPocketMode()
         } catch (e: Exception) {
             Timber.w(e, "Failed to update Media3 player state")
+        }
+    }
+
+    private fun handlePocketVolumeAdjust(
+        direction: Int,
+        flags: Int,
+    ) {
+        if (!::volumeController.isInitialized) return
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        val screenOff = pm != null && !pm.isInteractive
+        val sessionActive = TtsPocketModePolicy.isSessionActive(stateMachine.state)
+        val handled = volumeController.onVolumeKeyPressed(direction, flags)
+        Timber.d(
+            "TtsPocketVolume: dir=%d, screenOff=%b, sessionActive=%b, holdingBurst=%b, handled=%b",
+            direction,
+            screenOff,
+            sessionActive,
+            volumeController.isHoldingBurst,
+            handled,
+        )
+    }
+
+    private fun refreshPocketMode() {
+        if (!::ttsPlayer.isInitialized) return
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        val isScreenOff = pm != null && !pm.isInteractive
+        val shouldEnablePocket =
+            TtsPocketModePolicy.shouldEnablePocketMode(
+                isScreenOff = isScreenOff,
+                isFeatureEnabled = isVolumeDoublePressEnabled,
+                state = stateMachine.state,
+            )
+        val maxVol = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+        val curVol = (audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0).coerceIn(0, maxVol)
+
+        if (shouldEnablePocket != ttsPlayer.isPocketModeActive) {
+            ttsPlayer.setPocketModeActive(shouldEnablePocket, curVol, maxVol)
+            if (!shouldEnablePocket && ::volumeController.isInitialized) {
+                volumeController.onPocketModeDeactivated()
+            }
         }
     }
 

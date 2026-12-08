@@ -13,6 +13,8 @@ import com.personal.apptruyen.data.local.getIntSafe
 import com.personal.apptruyen.data.local.healCorruptedIntPreferences
 import com.personal.apptruyen.data.repository.BackupRepository
 import com.personal.apptruyen.data.repository.ISourceAuthRepository
+import com.personal.apptruyen.tts.TtsManager
+import com.personal.apptruyen.tts.TtsService
 import com.personal.apptruyen.util.CrashHandler
 import com.personal.apptruyen.util.TextReplacementHelper
 import com.personal.apptruyen.util.TextReplacementItem
@@ -79,7 +81,10 @@ class SettingsViewModel
         private val dataStore: DataStore<Preferences>,
         private val backupRepository: BackupRepository,
         private val authRepository: ISourceAuthRepository,
+        private val ttsManager: TtsManager,
     ) : ViewModel() {
+
+        val ttsState: StateFlow<TtsService.TtsState> = ttsManager.state
 
         data class SettingsState(
             val ttsSpeed: Float = 1.0f,
@@ -92,6 +97,8 @@ class SettingsViewModel
             val textReplacementEnabled: Boolean = true,
             val autoFormatEnabled: Boolean = true,
             val pokemonLookupEnabled: Boolean = true,
+            val ttsSkipAuthorNoteEnabled: Boolean = true,
+            val ttsVolumeDoublePressEnabled: Boolean = true,
             val customReplacements: ImmutableList<TextReplacementItem> = persistentListOf(),
             val enabledSources: Set<String> = setOf(SourceIds.DEFAULT_SINGLE_SOURCE),
             val prefetchChapters: Int = 0,
@@ -142,6 +149,8 @@ class SettingsViewModel
                     textReplacementEnabled = prefs[SettingsKeys.TEXT_REPLACEMENT_ENABLED] ?: true,
                     autoFormatEnabled = prefs[SettingsKeys.AUTO_FORMAT_ENABLED] ?: true,
                     pokemonLookupEnabled = prefs[SettingsKeys.POKEMON_LOOKUP_ENABLED] ?: true,
+                    ttsSkipAuthorNoteEnabled = prefs[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] ?: true,
+                    ttsVolumeDoublePressEnabled = prefs[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] ?: true,
                     customReplacements =
                         TextReplacementHelper
                             .parseReplacementItems(
@@ -171,8 +180,21 @@ class SettingsViewModel
         }
 
         fun setTtsVoice(voice: String) {
+            ttsManager.setVoice(voice)
             viewModelScope.launch {
                 dataStore.edit { it[SettingsKeys.TTS_VOICE] = voice }
+            }
+        }
+
+        fun setTtsSkipAuthorNoteEnabled(enabled: Boolean) {
+            viewModelScope.launch {
+                dataStore.edit { it[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] = enabled }
+            }
+        }
+
+        fun setTtsVolumeDoublePressEnabled(enabled: Boolean) {
+            viewModelScope.launch {
+                dataStore.edit { it[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] = enabled }
             }
         }
 

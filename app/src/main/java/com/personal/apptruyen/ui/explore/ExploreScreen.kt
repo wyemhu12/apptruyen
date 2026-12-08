@@ -327,6 +327,7 @@ fun ExploreScreen(
                                         },
                                     )
                                 } else {
+                                    val animatedKeys = remember { mutableSetOf<String>() }
                                     LazyVerticalGrid(
                                         state = gridState,
                                         columns = GridCells.Adaptive(minSize = 150.dp),
@@ -339,8 +340,13 @@ fun ExploreScreen(
                                             items = state.stories,
                                             key = { _, story -> "${story.sourceId}:${story.id}" },
                                         ) { index, story ->
-                                            var visible by remember { mutableStateOf(false) }
-                                            LaunchedEffect(Unit) { visible = true }
+                                            val storyKey = "${story.sourceId}:${story.id}"
+                                            val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
+                                            var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
+                                            LaunchedEffect(storyKey) {
+                                                animatedKeys.add(storyKey)
+                                                visible = true
+                                            }
 
                                             AnimatedVisibility(
                                                 visible = visible,

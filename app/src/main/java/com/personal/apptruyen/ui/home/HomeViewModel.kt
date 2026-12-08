@@ -49,6 +49,7 @@ class HomeViewModel
             val todayChapters: Int = 0,
             val todayMinutes: Int = 0,
             val currentStreak: Int = 0,
+            val totalChaptersRead: Int = 0,
             val weeklyChapters: ImmutableList<Int> = persistentListOf(),
             val weeklyStats: ImmutableList<DayChapterStat> = persistentListOf(),
         )
@@ -128,8 +129,9 @@ class HomeViewModel
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Timber.d(e, "Refresh library failed")
+                } finally {
+                    _isRefreshing.value = false
                 }
-                _isRefreshing.value = false
                 refreshReadingStats()
             }
         }
@@ -153,11 +155,14 @@ class HomeViewModel
             statsObserverJob?.cancel()
             statsObserverJob =
                 viewModelScope.launch {
-                    readingStatsRepository
-                        .observeAllStats()
-                        .catch { e -> Timber.w(e, "Failed to observe reading stats") }
-                        .collect { allStats ->
-                            recalculateReadingStats(allStats)
+                    combine(
+                        readingStatsRepository.observeAllStats(),
+                        readingProgressRepository.getAllReadingProgress(),
+                    ) { allStats, progressList ->
+                        Pair(allStats, progressList)
+                    }.catch { e -> Timber.w(e, "Failed to observe reading stats") }
+                        .collect { (allStats, progressList) ->
+                            recalculateReadingStats(allStats, progressList)
                         }
                 }
         }
@@ -166,7 +171,10 @@ class HomeViewModel
             viewModelScope.launch {
                 try {
                     val recentStats = readingStatsRepository.getRecentStats(30)
-                    recalculateReadingStats(recentStats)
+                    val progressList =
+                        readingProgressRepository.getAllReadingProgress().firstOrNull()
+                            ?: progressMap.value.values.toList()
+                    recalculateReadingStats(recentStats, progressList)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -175,9 +183,13 @@ class HomeViewModel
             }
         }
 
-        private suspend fun recalculateReadingStats(allStats: List<ReadingStatsEntity>) {
+        private suspend fun recalculateReadingStats(
+            allStats: List<ReadingStatsEntity>,
+            progressList: List<ReadingProgress> = progressMap.value.values.toList(),
+        ) {
             try {
                 val streak = readingStatsRepository.getReadingStreak()
+                val totalChaptersRead = progressList.sumOf { it.lastChapterNumber }
                 val statsByDate = allStats.associateBy { it.date }
                 val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 val baseCal = calendarProvider()
@@ -209,6 +221,7 @@ class HomeViewModel
                         todayChapters = todayChapters,
                         todayMinutes = todayMinutes,
                         currentStreak = streak,
+                        totalChaptersRead = totalChaptersRead,
                         weeklyChapters = weeklyChaptersList.toImmutableList(),
                         weeklyStats = weeklyStatsList.toImmutableList(),
                     )

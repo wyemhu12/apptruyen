@@ -1,49 +1,25 @@
 ---
 trigger: model_decision
-description: Áp dụng khi tạo/sửa scraper hoặc nguồn truyện (data/remote) — BaseScraper, selector, rate limit, lỗi, đăng nhập/cookie, test bằng fixture.
+description: Apply when creating or modifying story scrapers, selectors, HTTP/DoH, cookies, or source authentication in data/remote/.
 ---
 
-# Scraping Rules (AppTruyen)
+# 04 — Story Scraping & Source Auth Invariants
 
-> Rule này thay thế `04-bilingual.md` của Vikini/Aurora (AppTruyen chỉ dùng tiếng Việt). Tài liệu chi tiết từng nguồn: `docs/scraping.md`.
+> Detailed selector/URL reference: [docs/scraping.md](../../docs/scraping.md). Active sources: **SsTruyện** (`sstruyen.pics`, `api.sstruyen.pics`, `file.sstruyen.pics`) and **Wikidich** (`wikicv.org`).
 
-## Kiến Trúc Scraper
+## Scraper Architecture
+- Extend `BaseScraper` (`data/remote/BaseScraper.kt`); reuse shared Hilt-injected `OkHttpClient` (`ResilientDohDns`), `fetchDocumentWithRetry`, ETag/TTL cache, `userAgent`, `crawlDelayMs`, `contentSelectors`, and `adsSelectors`. Never instantiate standalone `OkHttpClient`s.
+- Register active sources in `StorySource` + `di/ScraperModule.kt` (`@IntoSet`). ViewModels remain source-agnostic.
+- Separate pure HTML/JSON parsers (taking `Document`/`String`) from network fetchers so parsers are unit-tested offline.
+- Use `WebViewContentLoader` (strict `isAllowedDomain`, cleanup in `finally`) only when JS rendering is required; `tangthuvien.org`/`.vn` remain blocked in `ALLOWED_DOMAINS` and `CoilImageInterceptor.BLOCKED_IMAGE_HOSTS`.
 
-- Mọi nguồn kế thừa `BaseScraper` (`data/remote/BaseScraper.kt`) và dùng lại `fetchDocumentWithRetry`, cache ETag, `userAgent`, `crawlDelayMs`, `contentSelectors`, `adsSelectors`. KHÔNG tự tạo OkHttpClient riêng. Client được inject qua Hilt (`di/ScraperModule.kt`).
-- Đăng ký nguồn mới trong `data/remote/StorySource.kt` + `di/ScraperModule.kt`, và để Repository gộp kết quả. ViewModel không biết nguồn cụ thể.
-- Tách **parser thuần** (nhận `Document`/`String`, trả model) khỏi lớp gọi mạng để test được bằng fixture.
-- Nguồn render bằng JS hoặc cần cookie thì dùng `WebViewContentLoader` / `cookie/WebViewCookieHandler`, và ghi rõ lý do trong plan.
+## Selectors, Resilience & Rate Limits
+- **Verify Live HTML First:** Before editing selectors, inspect real HTML (`read_url_content` or `curl.exe -q -s <active-host-url> | Select-String "<pattern>"`) and record the inspection date in the plan; update `docs/scraping.md` afterward.
+- Keep base URLs, URL patterns, and prioritized fallback `contentSelectors` as constants; always normalize with `ensureAbsolute()` and upgrade covers to HTTPS.
+- Map all failures through sealed `ScraperException` (`NetworkException`, `HttpException`, `ParseException`, `CacheException`, `CircuitOpenException`, `LoginRequiredException`, `UnknownException`) with Vietnamese messages. Never treat empty/Cloudflare/login HTML as valid chapter content or overwrite cached chapters with blank text.
+- Respect `ScraperCircuitBreaker` and per-source rate limits (e.g., sequential `15–20s` delay + fail-fast on HTTP `403`/`429`/`503` for Wikidich; bounded batch `4` for SsTruyện).
 
-## Selector & URL
-
-<important>
-Trước khi viết hoặc sửa selector: phải xem HTML thực tế của nguồn (ưu tiên tool `read_url_content`, hoặc `curl.exe -q -s <url> | Select-String "<pattern>"` — lưu ý chỉ các host nguồn truyện chính thức mới được hook tự cho phép, URL khác sẽ hỏi User) và ghi ngày khảo sát vào plan.
-Sau khi sửa: cập nhật `docs/scraping.md` (URL Patterns, CSS Selectors, edge cases).
-</important>
-
-- Selector, URL gốc và URL pattern đặt thành hằng số trong scraper, không rải rác.
-- Có selector dự phòng cho nội dung chương (`contentSelectors` dạng danh sách ưu tiên).
-- Chuẩn hóa URL tuyệt đối (`ensureAbsolute()`), xử lý domain đổi (nguồn hay đổi tên miền).
-
-## Lỗi & Độ Bền
-
-- Mọi lỗi đi qua sealed `ScraperException`: `NetworkException`, `HttpException`, `ParseException`, `CacheException`, `CircuitOpenException`, `UnknownException`. Repository/ViewModel chuyển chúng thành thông báo tiếng Việt.
-- Selector trả rỗng hoặc trang là Cloudflare/đăng nhập thì ném `ParseException` (hoặc lỗi đăng nhập riêng). KHÔNG trả về chương rỗng như thể thành công, KHÔNG ghi đè chương đã lưu bằng nội dung rỗng.
-- Tôn trọng `ScraperCircuitBreaker`: nguồn lỗi liên tục thì mở mạch, Repository fallback sang nguồn khác.
-- Rate limit: giữ `crawlDelayMs` và exponential backoff có sẵn. Tải hàng loạt không được bắn request song song không giới hạn vào cùng một nguồn.
-
-## Đăng Nhập / Cookie Nguồn
-
-- Cookie/phiên chỉ nằm trong `CookieManager`/storage riêng. KHÔNG log, KHÔNG đưa vào crash log hay file backup.
-- Code trong `data/remote/cookie/` và `data/remote/auth/` là vùng nhạy cảm: Code Freeze Guard luôn hỏi User khi sửa.
-- Phiên hết hạn thì báo người dùng đăng nhập lại (tiếng Việt), không retry vô hạn.
-
-## Làm Sạch Nội Dung
-
-- Loại quảng cáo, script, watermark, link rác bằng `adsSelectors` và quy tắc riêng của nguồn. Giữ ngắt đoạn để Reader và TTS đọc đúng.
-- Nguồn LacaTruyen và class `CryptoJS.kt` đã được gỡ bỏ khỏi codebase (tài liệu `docs/scraping_lacatruyen_decryption.md` chỉ giữ làm tư liệu kỹ thuật lịch sử). Nếu tích hợp nguồn có nội dung mã hóa trong tương lai, lỗi giải mã phải ném `ScraperException.ParseException` và không được làm crash app.
-
-## Test
-
-- Unit test parser bằng fixture HTML (chuỗi trong test hoặc file resource) hoặc `MockWebServer`. KHÔNG gọi mạng thật.
-- Mỗi nguồn có test tối thiểu cho: danh sách tìm kiếm, chi tiết truyện, danh sách chương, nội dung chương, và trang lỗi/rỗng.
+## Cookies, Auth & Offline Tests
+- Keep cookies/sessions isolated in `CookieStore` / `CookieManager`; NEVER log cookies or export them into crash logs or ZIP backups. `data/remote/cookie/` and `data/remote/auth/` are always user-gated.
+- Expired sessions emit `LoginRequiredException` (Vietnamese re-login prompt); never retry auth failures infinitely.
+- Unit-test every scraper offline with HTML fixtures or `MockWebServer` (search, detail, chapter list, chapter content, and empty/error/login pages); never hit live sites in unit tests.

@@ -1,5 +1,5 @@
 {
-  "type": "module",
+  "name": "apptruyen-agent-guards",
   "private": true,
-  "description": "AppTruyen agent governance scripts (Code Freeze Guard). Tests: node --test .agents/scripts/code-freeze-guard.test.js"
+  "type": "module"
 }

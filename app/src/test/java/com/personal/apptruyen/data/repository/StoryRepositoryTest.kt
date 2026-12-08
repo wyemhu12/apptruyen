@@ -92,6 +92,7 @@ class StoryRepositoryTest {
                 chapterDao,
                 progressDao,
                 transactionRunner,
+                authRepository,
             )
         readingProgressRepository =
             ReadingProgressRepository(
@@ -567,6 +568,9 @@ class StoryRepositoryTest {
 
             val result = customRepo.getFirstPageChapterList(storyUrl, storyId)
             assertEquals(2, result.first.size)
+            assertTrue(result.first[0].isDownloaded)
+            assertEquals("Chương 1: Ly hương", result.first[0].title)
+            assertFalse(result.first[1].isDownloaded)
 
             coVerify {
                 chapterDao.updateChapterMetadata(
@@ -628,7 +632,15 @@ class StoryRepositoryTest {
                 )
             coEvery { ssSource.getStoryDetail(legacyUrl) } returns freshStory
 
-            val dlRepo = DownloadRepository(setOf(ssSource), storyDao, chapterDao, progressDao, transactionRunner)
+            val dlRepo =
+                DownloadRepository(
+                    setOf(ssSource),
+                    storyDao,
+                    chapterDao,
+                    progressDao,
+                    transactionRunner,
+                    authRepository,
+                )
             dlRepo.snapshotStoryMetadata(storyId)
 
             coVerify(exactly = 1) { ssSource.getStoryDetail(legacyUrl) }
@@ -1144,5 +1156,45 @@ class StoryRepositoryTest {
 
             val result = storyRepository.getStoryDetail("https://truyencom.com/story-cover/")
             assertEquals("https://wikicv.org/photo/123", result.coverImageUrl)
+        }
+
+    @Test
+    fun `getStoriesByGenre falls back to activeSources when single source circuit is OPEN and records success`() =
+        runTest {
+            val cb = ScraperCircuitBreaker(failureThreshold = 2)
+            cb.recordFailure("sstruyen")
+            cb.recordFailure("sstruyen")
+            assertEquals(ScraperCircuitBreaker.State.OPEN, cb.getState("sstruyen"))
+
+            val ssSource = mockk<StorySource>(relaxed = true)
+            every { ssSource.sourceId } returns "sstruyen"
+            every { ssSource.sourceName } returns "SsTruyen"
+            val sampleStory =
+                Story(
+                    id = "sstruyen_1",
+                    slug = "s1",
+                    title = "Truyện Tiên Hiệp",
+                    url = "https://sstruyen.pics/truyen/s1",
+                    totalChapters = 100,
+                    sourceId = "sstruyen",
+                )
+            coEvery { ssSource.getStoriesByGenre("tien-hiep", any(), any(), any(), any()) } returns listOf(sampleStory)
+
+            val repo =
+                StoryRepository(
+                    setOf(ssSource),
+                    storyDao,
+                    chapterDao,
+                    testScope,
+                    dataStore,
+                    cb,
+                    authRepository,
+                    transactionRunner,
+                )
+
+            val stories = repo.getStoriesByGenre("tien-hiep", page = 1, maleOnly = false)
+            assertEquals(1, stories.size)
+            assertEquals("Truyện Tiên Hiệp", stories.first().title)
+            assertEquals(ScraperCircuitBreaker.State.CLOSED, cb.getState("sstruyen"))
         }
 }

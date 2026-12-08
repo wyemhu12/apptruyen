@@ -6,6 +6,108 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Thêm mới
+
+- **Hệ thống Governance Modular & Verification Scripts chuẩn TaktWake (2026-12-08)**:
+  - Bổ sung 3 script ESM gốc tại `scripts/`: `code-freeze-guard.mjs` (proxy cho `PreToolUse` hook), `verify-plan.mjs` (kiểm tra 7 tiêu đề H2 bắt buộc, khai báo bullet file hợp lệ và xuất `CRITIC_REQUIRED yes/no` theo vùng nhạy cảm AppTruyen) và `verify-docs.mjs` (kiểm tra ngân sách ký tự rule/agent, `globs:` dạng chuỗi, link Markdown POSIX và khớp chữ hoa/thường theo từng segment thư mục `existsExactCase`).
+  - Tách Code Freeze Guard thành 4 module ESM trong `.agents/scripts/`: `guard-paths.js` (bảo toàn `fs.realpathSync.native`, tách rõ thứ tự `isSecretPath` → `ARTIFACT_ROOT` → `isGeminiInternalPath` → `isPathOutsideRepo`, 5 nhóm nhạy cảm AppTruyen, Fast-Track `<= 40` dòng loại trừ `*ViewModel.kt`/`*State*.kt`/`*Intent*.kt` và quét cả `targetText`/`replacementText`, `assessTestIntegrity`), `plan-scope.js` (tương thích ngược 24 plan lịch sử, khóa bất biến `[APPROVED_PLAN_LOCKED]`, Plan Scope Guard, chặn `PLAN_REOPEN`/`CLOSE_BLOCKING_PLAN` và gating Critic Pass), `command-policy.js` (bảo toàn `tokenizeCommand`, `[NON_ASCII_COMMAND]`, PowerShell 5.1 `;`, `SAFE_SUFFIXES`, `GIT_SAFE_FLAGS`, `GRADLE_VERIFY_TASKS`/`GRADLE_POST_APPROVAL_TASKS`, `curl.exe -q` chỉ 4 host hoạt động) và `code-freeze-guard.js`.
+  - Bổ sung `.agents/skills/README.md`, 4 bộ test mới (`guard-paths.test.js`, `command-policy.test.js`, `plan-scope.test.js`, `verify-scripts.test.js`) và job CI `governance` trong `.github/workflows/ci.yml` (`actions/checkout@v5`, `actions/setup-node@v5` Node 24).
+
+### Sửa đổi
+
+- **Đồng bộ Rules, Subagents, Skills & Tài liệu dự án theo chuẩn Gemini-Native MAS của TaktWake (2026-12-08)**:
+  - Tinh gọn `AGENTS.md`, `.agents/README.md` và 7 rules (`.agents/rules/00-core.md`..`06-docs.md`) theo tiếng Anh kỹ thuật súc tích chuẩn TaktWake (giữ giao tiếp User tiếng Việt và 100% UI AppTruyen tiếng Việt), kéo tổng `always_on` từ `19.622` xuống `8.818` ký tự, đồng bộ đúng 2 nguồn hoạt động (`SsTruyện` `sstruyen.pics` & `Wikidich` `wikicv.org`) và stack hiện hành (`AGP 9.4.1`, `Kotlin 2.4.21`, `Room 3.0.3`, `Media3 1.11.1`).
+  - Chuyển `.agents/agents/{planner,reviewer,qa}/agent.md` sang `model: inherit` + Independent Critic Pass + `Critic Floor >= 3`, đồng bộ 3 file vệ tinh (`allowlist.md`, `evidence-bar.md`, `mental-simulation.md`) và tinh gọn 4 skills `apptruyen-{audit,debug,investigate,simplify}/SKILL.md` (giữ nguyên 19 official Android skills).
+  - Vá lỗ hổng thiếu `read_file|view_file` trong `.agents/hooks.json` và chuyển sang gọi `node ../scripts/code-freeze-guard.mjs`.
+  - Cập nhật `docs/plans/README.md` (template 10 mục H2 chuẩn mới), `docs/architecture.md`, `docs/contributing.md`, `docs/progress.md`, và sửa liên kết hỏng tại `docs/lessons-learned.md:3`.
+
+### Xóa bỏ
+
+- **Gỡ bỏ hạ tầng Dual-Reviewer Claude CLI cũ (PD-1A) (2026-12-08)**: Xóa 7 file legacy `.agents/scripts/plan-approval.js`, `plan-approval.test.js`, `review-run.js`, `review-run.test.js`, `run-claude.ps1`, `claude-reviewer-prompt.md`, và `claude-reviewer-settings.json` sau khi bộ 5 suite `node:test` mới vượt qua 100%.
+
+## [3.1.0] - 2026-11-09 (versionCode 58)
+
+### Thêm mới
+
+- **Điều khiển TTS bằng thao tác nhấn đúp phím cứng âm lượng khi tắt màn hình bỏ túi (`TtsPocketModePolicy.kt`, `TtsVolumeDoublePressController.kt`, `TtsHapticFeedbackHelper.kt`, `TtsPlayer.kt`, `TtsService.kt`, `SettingsDataStore.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`, `AndroidManifest.xml`) (2026-11-08)**:
+  - **Đón phím âm lượng khi tắt màn hình qua Media3 `PLAYBACK_TYPE_REMOTE` (`TtsPlayer.kt`, `TtsService.kt`, `TtsPocketModePolicy.kt`)**:
+    - Tách chính sách thuần Kotlin `TtsPocketModePolicy` (`isSessionActive`, `shouldEnablePocketMode`, `resolveDoublePressDownAction`) và gọi `refreshPocketMode()` tập trung ở cuối `syncPlayerState()`, trong `screenStateReceiver` (`ACTION_SCREEN_OFF` / `ACTION_SCREEN_ON`, đăng ký với `RECEIVER_NOT_EXPORTED`) và collector của `SettingsDataStore`.
+    - Khi màn hình tắt (`!powerManager.isInteractive`), công tắc tính năng đang bật và phiên nghe TTS đang hoạt động (`Playing`, `Paused`, `BufferingAutoAdvance`, `PausedDuringAutoAdvance`), `TtsPlayer` công bố `DeviceInfo(PLAYBACK_TYPE_REMOTE)` kèm `COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS` & `COMMAND_GET_DEVICE_VOLUME` để nhận sự kiện phím cứng âm lượng; khi màn hình bật sáng (`isInteractive == true`), trả về `PLAYBACK_TYPE_LOCAL` (0ms delay).
+  - **Máy trạng thái nhận diện nhấn đúp & chống giữ phím (`TtsVolumeDoublePressController.kt`, `TtsHapticFeedbackHelper.kt`)**:
+    - **Nhấn đúp Volume Up** (trong cửa sổ `450ms` + `holdGuardDelayMs = 80ms`) = Nhảy qua chương tiếp theo (`skipNext()`).
+    - **Nhấn đúp Volume Down** (trong cửa sổ `450ms` + `holdGuardDelayMs = 80ms`) = Tạm dừng / Phát tiếp TTS (`pause()` / `play()`).
+    - **Nhấn đơn lẻ 1 lần** = Tự động chỉnh âm lượng `AudioManager.STREAM_MUSIC` và đồng bộ `updateDeviceVolume` sau `450ms` (hoặc xả tức thì nếu bật sáng màn hình / bấm phím ngược hướng).
+    - **Chống nhận nhầm khi nhấn giữ phím (key auto-repeat)**: Kết hợp `minPressIntervalMs = 100L`, `holdGuardDelayMs = 80L` và cờ `isHoldingBurst` để phát hiện chuỗi lặp phím (kể cả khi xung lặp đầu tiên $T_1 \le 450\text{ms}$), xả bù đầy đủ từng nấc âm lượng (không mất nấc đầu) và dọn sạch `pendingDirection = null` để không bao giờ sinh nấc âm lượng ma sau khi nhả phím.
+    - Bổ sung quyền `android.permission.VIBRATE` và `TtsHapticFeedbackHelper` rung phản hồi nhẹ (`EFFECT_CLICK`) khi nhận lệnh nhấn đúp.
+  - **Cài đặt & Sao lưu (`SettingsDataStore.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`)**:
+    - Thêm khóa `SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED` (mặc định `true`, hỗ trợ xuất/nhập sao lưu ZIP qua `restoreSettingFromBackup`) và công tắc `"Điều khiển bằng phím âm lượng khi tắt màn hình"` trong mục `"Giọng đọc (TTS)"` trên `SettingsScreen`.
+    - Bổ sung 24 unit tests mới trong `TtsPocketModePolicyTest.kt`, `TtsVolumeDoublePressControllerTest.kt`, và `SettingsViewModelTest.kt`.
+
+### Fix bug
+
+- **Mở rộng bộ lọc lời tác giả cuối chương cho truyện convert VietPhrase / Cà chua & Sửa lỗi mất bộ lọc khi nhấn giữ đoạn văn (`TtsAuthorNoteSkipHelper.kt`, `ReaderViewModel.kt`) (2026-11-08)**:
+  - **Bổ sung từ vựng VietPhrase convert (Qidian / Wikidich) & dấu mốc kết chương (`TtsAuthorNoteSkipHelper.kt`)**:
+    - Thêm `CHAPTER_END_MARKER_REGEX` và `isChapterEndMarkerParagraph` nhận diện các dòng đóng chương đặt trong ngoặc như `( tấu chương xong )`, `( tấu chương hoàn )`, `( bản chương xong )`, `( bản chương kết thúc )`, `( hết chương )`, `（本章完）`... để tự động cắt ở đáy chương và không làm tăng `unmatchedCount` khi đi sau lời tác giả.
+    - Mở rộng Nhóm C (`THANKS_KEYWORD_REGEX` + `WEB_NOVEL_DONATION_TERM_REGEX`) với các động từ cảm ơn Hán-Việt (`cảm tạ`, `bái tạ`, `vạn tạ`, `khấp tạ`, `cung tạ`) và thuật ngữ convert (`vé tháng`, `vé đề cử`, `đề cử phiếu`, `bỏ phiếu đề cử`, `bỏ phiếu`, `phiếu cổ vũ`, `thôi cân`, `khởi điểm tệ`, `điểm xuất phát tệ`, `truy đọc`, `chư vị đặt mua`, `đại gia đặt mua`, `bằng hữu đặt mua`, `độc giả đặt mua`, `dùng yêu phát điện`, `miễn phí lễ vật`).
+    - Mở rộng Nhóm D (`CAU_VOTE_REQUEST_REGEX`, `OTHER_CLOSING_AUTHOR_REGEX`, `CANH_TOKEN_PATTERN`) nhận diện lời tác giả từ nguồn Fanqie ("Cà chua") than phiền/nhắc nhở về điểm đánh giá (`cho điểm hệ thống`, `cho điểm vấn đề`, `quyển sách này cho điểm`, `sách mới cho điểm`, `cà chua sửa lại`, `đánh kém bình`, `ngũ tinh/năm sao/5 sao hảo bình`, `cho cái hảo bình`, `xin vé tháng`, `cầu vé tháng`, `cầu bỏ phiếu`, `cầu truy đọc`, `canh một..năm`) và nâng `MAX_INTERMEDIATE_PARAGRAPH_LENGTH` từ `200` lên `350` ký tự.
+    - Mở rộng Nhóm A1 (`EXPLICIT_SHORT_PREFIX_REGEX`) hỗ trợ thêm dấu phẩy/chấm phẩy/ba chấm Unicode (`，`, `、`, `；`, `…`), chữ fullwidth `ｐｓ`, và `tái bút`.
+  - **Sửa lỗi xóa nhầm bộ lọc cắt lời tác giả khi nhấn giữ đoạn văn (`ReaderViewModel.ttsSeekAndPlay`)**:
+    - Loại bỏ phép tính `minOf(serviceTotal, appliedTtsParagraphCount)` trong `ttsSeekAndPlay(index)` và thêm cờ tường minh `isUserSeekOverrideActive`, ngăn `serviceTotal` cũ từ chương trước ngắn hơn kích hoạt nhầm nhánh nạp lại toàn bộ văn bản chưa lọc khi người dùng nhấn giữ một đoạn truyện bình thường.
+    - Bổ sung unit tests trong `TtsAuthorNoteSkipHelperTest.kt` và `ReaderViewModelTest.kt`.
+
+## [3.0.9] - 2026-11-03 (versionCode 57)
+
+### Thêm mới
+
+- **Chọn giọng đọc TTS tiếng Việt (`UX-1`), Đảo chiều & Tìm kiếm nhanh danh sách chương (`UX-5`) và Hộp thoại xác nhận trước khi xóa dữ liệu (`UX-6`) (`TtsService.kt`, `TtsManager.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`, `ReaderViewModel.kt`, `ReaderSettingsPanel.kt`, `ReaderScreen.kt`, `StoryDetailViewModel.kt`, `StoryDetailScreen.kt`, `TextReplacementDictionaryDialog.kt`, `SearchScreen.kt`) (2026-11-03)**:
+  - **Chọn giọng đọc TTS tiếng Việt (`UX-1`)**:
+    - Kết nối `TtsManager` vào `SettingsViewModel` và bổ sung `ReaderIntent.SetTtsVoice(voiceName)` + `selectedVoiceName` trong `ReaderViewModel`, đồng bộ 2 chiều với `SettingsKeys.TTS_VOICE` trong `SettingsDataStore` (hỗ trợ chọn `"Mặc định hệ thống"` khi `voiceName == ""` để khôi phục `tts?.defaultVoice`).
+    - Bổ sung menu chọn `"Giọng đọc tiếng Việt"` (`ExposedDropdownMenuBox`) trong cả `SettingsScreen` (mục `"Giọng đọc (TTS)"`) và `ReaderSettingsPanel` (mục `"Công cụ"`).
+  - **Đảo chiều danh sách chương (`"Mới nhất ↓"` / `"Cũ nhất ↑"`) & Ô tìm kiếm chương nhanh trên `StoryDetailScreen` (`UX-5`)**:
+    - Bổ sung `isChapterSortDescending`, `chapterSearchQuery`, `displayedChapterLimit` và hàm pure `StoryDetailViewModel.filterAndSortChapters` lọc tức thời theo số chương hoặc tiêu đề chương, sắp xếp tăng/giảm dần trước khi phân trang `.take(limit)`.
+    - Thêm nút đảo chiều `"Mới nhất ↓"` / `"Cũ nhất ↑"` cạnh tiêu đề `"Danh sách chương"` và ô tìm kiếm `"Tìm số chương hoặc tên chương..."` ngay phía trên danh sách chương.
+  - **Hộp thoại xác nhận trước khi xóa (`UX-6`)**:
+    - Bổ sung `AlertDialog` tiếng Việt `"Xóa từ thay thế?"` trong `TextReplacementDictionaryDialog.kt` và `"Xóa lịch sử tìm kiếm?"` trong `SearchScreen.kt` trước khi thực thi xóa.
+
+- **Tự động bỏ qua lời tác giả / phần cảm ơn ở cuối chương khi nghe TTS — Hướng 1 + Hướng 2 (`TtsAuthorNoteSkipHelper.kt`, `SettingsDataStore.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`, `ReaderViewModel.kt`, `TtsAuthorNoteSkipSection.kt`, `ReaderSettingsPanel.kt`, `ReaderScreen.kt`) (2026-11-02)**:
+  - **Hướng 1 — Nhận diện & cắt từ dấu mốc lời tác giả ở vùng đáy chương cho TTS (`util/TtsAuthorNoteSkipHelper.kt`)**:
+    - Chỉ quét vùng đáy chương (`25%` số đoạn cuối, tối thiểu `3` đoạn, tối đa `12` đoạn) và luôn giữ lại ít nhất đoạn đầu tiên (`index == 0`) để không bao giờ làm rỗng chương ngắn.
+    - Nhận diện 4 nhóm dấu hiệu cuối chương: **Nhóm A1** (tiền tố lời tác giả tường minh `PS:`, `P/S:`, `P.S:`, `Ps1:`, `Lời tác giả:`, `Tác giả nói:`, `Tác giả có lời muốn nói:`, `Ngoài lề:`, `Tâm sự tác giả:`... có dấu phân cách/ngoặc và không mở đầu bằng ngoặc thoại), **Nhóm A2** (chú thích dịch giả/converter `T/N:`, `Lời dịch giả:`, `Lời converter:`, `Tiểu kịch trường:`, `Kịch trường nhỏ:`, `Phiên ngoại nhỏ:`), **Nhóm B** (đường kẻ phân cách có điều kiện lời tác giả hợp lệ theo sau trong `<= 2` đoạn + thuật toán neo nội dung `findRawSeparatorCutIndex` khi `autoFormatEnabled = true`), và **Nhóm C/D** (tổ hợp từ cảm ơn + thuật ngữ xuất bản mạng / cụm từ xin nguyệt phiếu, phiếu đề cử, đặt mua, đánh thưởng, `canh 1..5` trong phạm vi `<= 30` ký tự với từ khóa đăng chương).
+    - Chống dương tính giả toàn diện: kiểm tra ràng buộc hậu tố cuối chương (`isValidTailSuffixFrom`), negative lookbehind loại trừ từ ghép (`yêu cầu`, `thỉnh cầu`, `khẩn cầu`, `nhu cầu`, `mưu cầu`, `hoàn cầu`... kể cả khi có khoảng trắng NBSP `\u00A0`), loại trừ `"thầm cảm ơn"` và `"xin một vé"` không đi kèm từ khóa phiếu/đề cử, và bỏ qua câu thoại nhân vật (`isDialogueParagraph` + `INLINE_QUOTED_SPEECH_REGEX`).
+    - Giữ nguyên 100% văn bản hiển thị trên `ReaderScreen` (`state.paragraphs`), chỉ cắt trên chuỗi gửi sang `TtsManager.setContent` / `setContentForAutoAdvance` (trả về tham chiếu `processedContent` gốc khi `skippedParagraphCount == 0`).
+  - **Hướng 2 — Cấu hình cắt đuôi chương TTS riêng cho từng truyện (`StoryTtsEndSkipConfig` & `SettingsDataStore.kt`)**:
+    - Cho phép bật quy tắc riêng theo `storyId`: bỏ qua cố định `skipLastParagraphs` (`0..5` đoạn cuối, lấy `minOf(cutByMarkers, cutByFixedCount)` để không bị cắt kép) và danh sách từ khóa cắt đuôi riêng (`customMarkers`, khử trùng lặp không phân biệt hoa/thường theo chuẩn NFC).
+    - Lưu trữ trong `SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED` (mặc định `true`) và `SettingsKeys.STORY_TTS_END_SKIP_CONFIGS` (JSON tự động dọn bỏ cấu hình mặc định `isDefault`), hỗ trợ gộp an toàn khi khôi phục sao lưu ZIP qua `TtsAuthorNoteSkipHelper.mergeStoryConfigsJson`.
+  - **Đồng bộ trạng thái `ReaderViewModel` & Giao diện điều khiển 100% tiếng Việt (`ReaderViewModel.kt`, `TtsAuthorNoteSkipSection.kt`, `SettingsScreen.kt`)**:
+    - Theo dõi `appliedTtsParagraphCount` và cờ `isReloadingTtsForSeek`: khi người dùng nhấn giữ (`ttsSeekAndPlay`) vào đoạn lời tác giả đã bị cắt trên màn hình đọc, tự động nạp lại toàn bộ `state.content` vào `TtsService` (không kích hoạt nhầm `autoNextChapter()` ở chương 2 đoạn) và phát ngay đoạn được chọn.
+    - Bổ sung công tắc `"Bỏ qua lời tác giả cuối chương"` trong `SettingsScreen` (mục `"Giọng đọc (TTS)"`) và `TtsAuthorNoteSkipSection` trong `ReaderSettingsPanel` (mục `"Công cụ"` kèm dòng trạng thái `"Đã tự động cắt X đoạn cuối chương này cho TTS"` và mục `"BỎ QUA CUỐI CHƯƠNG (TTS) RIÊNG CHO TRUYỆN"`).
+    - Bổ sung 20 unit tests (`TC-01`..`TC-20`) trong `TtsAuthorNoteSkipHelperTest.kt`, `ReaderViewModelTest.kt`, và `SettingsViewModelTest.kt`.
+
+- **Hiển thị thông tin số chương đã tải trong phần tải truyện (`StoryDetailViewModel.kt`, `StoryDetailScreen.kt`, `DownloadedChaptersStatusBanner.kt`, `StoryRepository.kt`) (2026-11-01)**:
+  - **Đồng bộ trạng thái `downloadedChapterCount` thời gian thực từ Room DB (`StoryDetailViewModel.kt`, `StoryRepository.kt`)**:
+    - Bổ sung `downloadedChapterCount: Int = 0`, `effectiveTotalChapters: Int`, và `downloadedSummaryText: String?` (`"Đã tải X / Y chương"` khi biết tổng số chương, hoặc `"X chương đã tải"` khi tổng số chương bằng `0`) vào `StoryDetailViewModel.DetailState`, tự động cập nhật ở Phase 1 và lắng nghe reactive qua `repository.observeChapters(story.id)`.
+    - Tách hàm `mergeChapterWithExisting` trong `StoryRepository.mergeAndInsertChapters` để bảo toàn `isDownloaded`, `title` (cho chương đã tải) và `url` ngay trong danh sách `List<Chapter>` trả về ở Phase 1.
+  - **Hiển thị trực quan số chương đã tải trên `StoryDetailScreen`**:
+    - Tạo composable `DownloadedChaptersStatusBanner.kt` hiển thị thẻ trạng thái đã tải (icon `DownloadDone` màu `StatusDownloaded` + `"Đã tải X / Y chương"`) ngay bên dưới hàng nút `"Tải khoảng"` và `"Tải tất cả"` trong `ActionButtonsSection`.
+    - Bổ sung dòng `"Đã tải: X chương"` trong hộp thoại `"Tải chương"` (`DownloadRangeDialog`), badge `"X chương đã tải"` cạnh badge tổng số chương trên `HeroSection`, và `"Danh sách chương (Tổng • X đã tải)"` ở tiêu đề danh sách chương.
+    - Bổ sung unit tests trong `StoryDetailViewModelTest.kt` và `StoryRepositoryTest.kt`.
+
+### Sửa đổi
+
+- **Tối ưu độ mượt 60/120fps trên `ReaderScreen` và các danh sách truyện (`ReaderScreen.kt`, `ReaderPokemonSupport.kt`, `HomeScreen.kt`, `ExploreScreen.kt`, `SearchScreen.kt`, `DownloadsScreen.kt`) (2026-11-03)**:
+  - **Nâng cấp Tự cuộn trang (`Auto-Scroll`) lên chuẩn VSYNC 60/120Hz (`S1`)**: Thay thế vòng lặp `animateScrollBy(..., tween(50))` 10Hz bằng `withFrameNanos` + `listState.dispatchRawDelta(pxPerSecond * dtSeconds)` (`pxPerSecond = autoScrollSpeed * 24f`), tự động nhường khi người dùng chạm kéo (`listState.isScrollInProgress`) và tự dừng khi chạm đáy chương (`!listState.canScrollForward`).
+  - **Tối ưu tái sử dụng View (`contentType`), bộ nhớ `drawBehind` và chống chạy lại animation khi cuộn ngược (`S2`, `S3`, `S4`)**: Gắn `contentType` cho các mục của `LazyColumn` trên `ReaderScreen`; lưu cache `strokeWidthPx`, `dashEffect` (`PathEffect.dashPathEffect`), `yOffsetPx` theo `remember(density)` và bọc callback cử chỉ bằng `rememberUpdatedState` trong `ReaderParagraphItem`; ghi nhớ `animatedKeys` trên `HomeScreen`, `ExploreScreen`, `SearchScreen`, `DownloadsScreen` để hiệu ứng trượt chỉ chạy một lần duy nhất cho mỗi thẻ truyện.
+
+### Fix bug
+
+- **Khắc phục 7 nhóm lỗi Logic & Edge Cases kiểm toán (`L1`–`L7`) (`ReaderViewModel.kt`, `TtsService.kt`, `TtsManager.kt`, `StoryDetailViewModel.kt`, `HomeViewModel.kt`, `HomeScreen.kt`, `ScraperCircuitBreaker.kt`, `SsTruyenScraper.kt`, `StoryRepository.kt`, `DownloadRepository.kt`, `TtsTextPreprocessor.kt`) (2026-11-03)**:
+  - **Bảo vệ tiến độ đọc khi thoát màn hình lúc chương đang tải hoặc lỗi (`L1`)**: Bổ sung điều kiện `!currentState.isLoading && currentState.error == null && currentState.paragraphs.isNotEmpty()` trong `ReaderViewModel.onCleared()` để không ghi đè `scrollPosition = 0` lên tiến độ đọc hợp lệ trong Room DB.
+  - **Đồng bộ trạng thái Tạm dừng (`isPaused`) & Văn bản thay chữ với `TtsService` (`L2`)**: Bổ sung `setContentPaused(text, chapterTitle)` (gọi `stateMachine.onPauseRequested()` chống phát nhầm khi Bluetooth gửi `play()`) và `updateContentPreservingState(text, chapterTitle, targetIndex)` trong `TtsService`/`TtsManager`; tách riêng `wasPlaying` và `wasPaused` khi chuyển chương và cập nhật trực tiếp nội dung TTS khi sửa quy tắc thay chữ hoặc bật/tắt cắt lời tác giả lúc đang nghe.
+  - **Chờ hoàn tất nạp danh sách chương nền trước khi tải chương & Sửa phân trang sau khi crawl xong (`L3`, `L4`)**: Bổ sung `awaitCrawlAndGetLatestChapters()` (`withTimeoutOrNull(15_000L) { crawlJob.join() }` kèm cờ `isPreparingDownload`) trước khi chạy `downloadChapters`, `downloadAll`, `downloadRange`; tính phân trang chương theo biến trạng thái `displayedChapterLimit` độc lập với độ dài danh sách ban đầu.
+  - **Hiển thị đúng tổng số chương đã đọc trên tab Thống kê (`L5`)**: Tính `totalChaptersRead = progressList.sumOf { it.lastChapterNumber }` trong `HomeViewModel` và truyền vào `ReadingStatsTab` thay vì truyền nhầm số chương của riêng ngày hôm nay (`todayChapters`).
+  - **Gia cố an toàn luồng, Circuit Breaker & Trạng thái đăng nhập khi tải ngầm (`L6`, `B1`)**: Loại bỏ toán tử `!!` trong `ScraperCircuitBreaker.checkPermission`; ném lại `CancellationException` trong `SsTruyenScraper.getGenreList()`; gộp cache thể loại thành `GenreCacheSnapshot` nguyên tử (`@Volatile`) và tích hợp `circuitBreaker` kèm `.ifEmpty { activeSources() }` trong `StoryRepository.getStoriesByGenre`; gọi `authRepository.markLoginRequired(source.sourceId)` khi gặp `LoginRequiredException` trong `DownloadRepository`; bọc `_isRefreshing.value = false` trong `finally` và hủy `storyObserverJob` trước khi tạo mới; gỡ tham số thừa `notificationHelper` khỏi `StoryDetailViewModel`.
+  - **Không đọc từ viết tắt thành tiếng Anh trong `TtsTextPreprocessor` (`L7`)**: Thay thế quy tắc đổi `"Dr." -> "Doctor"`, `"Mr." -> "Mister"`, `"etc." -> "et cetera"` bằng xóa dấu chấm nối tên (`Dr.Bach` -> `Dr Bach`) và `"etc." -> "vân vân"`.
+
 ## [3.0.8] - 2026-10-30 (versionCode 56)
 
 ### Thêm mới

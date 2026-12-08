@@ -132,14 +132,18 @@ fun StoryDetailScreen(
                 val story = state.story ?: return@Scaffold
                 val progress = state.readingProgress
                 val lastChapterNum = state.lastReadChapter
-                val effectiveTotalChapters = maxOf(story.totalChapters, state.totalChapterCount)
+                val effectiveTotalChapters = state.effectiveTotalChapters
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     // ── Hero Section ──
                     item {
-                        HeroSection(story = story, totalChapters = effectiveTotalChapters)
+                        HeroSection(
+                            story = story,
+                            totalChapters = effectiveTotalChapters,
+                            downloadedChapters = state.downloadedChapterCount,
+                        )
                     }
 
                     // ── Genre Chips ──
@@ -170,6 +174,7 @@ fun StoryDetailScreen(
                             firstChapter = state.chapters.firstOrNull(),
                             lastReadChapterNumber = lastChapterNum,
                             hasChapters = state.chapters.isNotEmpty(),
+                            downloadedSummaryText = state.downloadedSummaryText,
                             onReadChapter = onReadChapter,
                             onContinueReading = { chNum ->
                                 onReadChapter(story.id, chNum, viewModel.resolveChapterUrlForReading(chNum))
@@ -251,13 +256,65 @@ fun StoryDetailScreen(
                         }
                     }
 
-                    // ── Chapter list header ──
+                    // ── Chapter list header + Sort & Search (UX-5) ──
                     item {
-                        Text(
-                            text = "Danh sách chương (${state.totalChapterCount})",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                        )
+                        Column(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val headerText =
+                                    if (state.downloadedChapterCount > 0) {
+                                        "Danh sách chương (${state.totalChapterCount} • ${state.downloadedChapterCount} đã tải)"
+                                    } else {
+                                        "Danh sách chương (${state.totalChapterCount})"
+                                    }
+                                Text(
+                                    text = headerText,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { viewModel.toggleChapterSort() }) {
+                                    Text(
+                                        text = if (state.isChapterSortDescending) "Mới nhất ↓" else "Cũ nhất ↑",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = state.chapterSearchQuery,
+                                onValueChange = { viewModel.onChapterSearchQueryChange(it) },
+                                placeholder = { Text("Tìm số chương hoặc tên chương...") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Search,
+                                        contentDescription = "Tìm kiếm chương",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (state.chapterSearchQuery.isNotBlank()) {
+                                        IconButton(onClick = { viewModel.onChapterSearchQueryChange("") }) {
+                                            Icon(
+                                                Icons.Default.Clear,
+                                                contentDescription = "Xóa tìm kiếm",
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
 
                     // ── Chapters (lazy paged — C2 + B5) ──
@@ -314,6 +371,7 @@ fun StoryDetailScreen(
     if (showDownloadDialog && state.chapters.isNotEmpty()) {
         DownloadRangeDialog(
             totalChapters = state.chapters.size,
+            downloadedChapters = state.downloadedChapterCount,
             onDismiss = { showDownloadDialog = false },
             onDownload = { from, to ->
                 showDownloadDialog = false
@@ -329,6 +387,7 @@ fun StoryDetailScreen(
 private fun HeroSection(
     story: Story,
     totalChapters: Int = story.totalChapters,
+    downloadedChapters: Int = 0,
 ) {
     Box(
         modifier =
@@ -490,21 +549,39 @@ private fun HeroSection(
                     )
                 }
                 // Chapter count badge
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.White.copy(alpha = 0.2f),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text =
-                            if (totalChapters > 0) {
-                                "$totalChapters chương"
-                            } else {
-                                "Đang cập nhật chương"
-                            },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color.White.copy(alpha = 0.2f),
+                    ) {
+                        Text(
+                            text =
+                                if (totalChapters > 0) {
+                                    "$totalChapters chương"
+                                } else {
+                                    "Đang cập nhật chương"
+                                },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (downloadedChapters > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color.White.copy(alpha = 0.2f),
+                        ) {
+                            Text(
+                                text = "$downloadedChapters chương đã tải",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -517,6 +594,7 @@ private fun ActionButtonsSection(
     firstChapter: Chapter?,
     lastReadChapterNumber: Int?,
     hasChapters: Boolean,
+    downloadedSummaryText: String? = null,
     onReadChapter: (String, Int, String) -> Unit,
     onContinueReading: (Int) -> Unit,
     onDownloadRange: () -> Unit,
@@ -593,6 +671,10 @@ private fun ActionButtonsSection(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Tải tất cả", style = MaterialTheme.typography.labelMedium)
             }
+        }
+
+        if (downloadedSummaryText != null) {
+            DownloadedChaptersStatusBanner(summaryText = downloadedSummaryText)
         }
     }
 }
@@ -891,6 +973,7 @@ private fun ChapterJumpSheet(
 @Composable
 private fun DownloadRangeDialog(
     totalChapters: Int,
+    downloadedChapters: Int = 0,
     onDismiss: () -> Unit,
     onDownload: (Int, Int) -> Unit,
 ) {
@@ -920,6 +1003,13 @@ private fun DownloadRangeDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (downloadedChapters > 0) {
+                    Text(
+                        "Đã tải: $downloadedChapters chương",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,

@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -116,6 +118,18 @@ internal fun ReaderParagraphItem(
         }
 
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val currentOnToggleBars by rememberUpdatedState(onToggleBars)
+    val currentOnLongPressSeekAndPlay by rememberUpdatedState(onLongPressSeekAndPlay)
+    val currentOnPokemonClick by rememberUpdatedState(onPokemonClick)
+    val density = LocalDensity.current
+    val strokeWidthPx = remember(density) { with(density) { 1.5.dp.toPx() } }
+    val dashEffect =
+        remember(density) {
+            with(density) {
+                PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
+            }
+        }
+    val yOffsetPx = remember(density) { with(density) { 2.dp.toPx() } }
 
     Text(
         text = annotatedText,
@@ -123,7 +137,7 @@ internal fun ReaderParagraphItem(
         onTextLayout = { textLayoutResult = it },
         modifier =
             modifier
-                .pointerInput(validMatches, onToggleBars, onLongPressSeekAndPlay, onPokemonClick) {
+                .pointerInput(validMatches, paragraph) {
                     detectTapGestures(
                         onTap = { tapOffset ->
                             val layout = textLayoutResult
@@ -134,21 +148,19 @@ internal fun ReaderParagraphItem(
                                     null
                                 }
                             if (tappedMatch != null) {
-                                onPokemonClick(tappedMatch)
+                                currentOnPokemonClick(tappedMatch)
                             } else {
-                                onToggleBars()
+                                currentOnToggleBars()
                             }
                         },
                         onLongPress = {
-                            onLongPressSeekAndPlay()
+                            currentOnLongPressSeekAndPlay()
                         },
                     )
                 }.padding(vertical = 8.dp, horizontal = 6.dp)
                 .drawBehind {
                     val layout = textLayoutResult ?: return@drawBehind
                     if (validMatches.isEmpty()) return@drawBehind
-                    val strokeWidthPx = 1.5.dp.toPx()
-                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()), 0f)
                     for (match in validMatches) {
                         val safeStart = match.start.coerceIn(0, (paragraph.length - 1).coerceAtLeast(0))
                         val safeEnd = (match.end - 1).coerceIn(safeStart, (paragraph.length - 1).coerceAtLeast(0))
@@ -161,7 +173,7 @@ internal fun ReaderParagraphItem(
                             val endX = layout.getHorizontalPosition(lineEndOffset, usePrimaryDirection = true)
                             val leftX = minOf(startX, endX)
                             val rightX = maxOf(startX, endX)
-                            val y = layout.getLineBottom(line) - 2.dp.toPx()
+                            val y = layout.getLineBottom(line) - yOffsetPx
                             if (rightX > leftX) {
                                 drawLine(
                                     color = highlightColor.copy(alpha = 0.78f),

@@ -24,8 +24,10 @@ import com.personal.apptruyen.di.ApplicationScope
 import com.personal.apptruyen.tts.TtsManager
 import com.personal.apptruyen.tts.TtsService
 import com.personal.apptruyen.ui.navigation.NavigationUtils
+import com.personal.apptruyen.util.StoryTtsEndSkipConfig
 import com.personal.apptruyen.util.TextReplacementHelper
 import com.personal.apptruyen.util.TextReplacementItem
+import com.personal.apptruyen.util.TtsAuthorNoteSkipHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
@@ -74,6 +76,10 @@ sealed interface ReaderIntent {
 
     data class SetFontFamily(
         val family: com.personal.apptruyen.ui.reader.ReaderViewModel.ReaderFontFamily,
+    ) : ReaderIntent
+
+    data class SetTtsVoice(
+        val voiceName: String,
     ) : ReaderIntent
 
     // UI toggles
@@ -139,6 +145,23 @@ sealed interface ReaderIntent {
 
     object DismissPokemonDialog : ReaderIntent
 
+    // TTS Author Note Skip (Hướng 1 + Hướng 2)
+    object ToggleTtsSkipAuthorNote : ReaderIntent
+
+    object ToggleStoryTtsEndSkip : ReaderIntent
+
+    data class SetStoryTtsSkipLastParagraphs(
+        val count: Int,
+    ) : ReaderIntent
+
+    data class AddStoryTtsCustomMarker(
+        val marker: String,
+    ) : ReaderIntent
+
+    data class RemoveStoryTtsCustomMarker(
+        val marker: String,
+    ) : ReaderIntent
+
     // Lifecycle & UI feedback
     object OnReaderResumed : ReaderIntent
 
@@ -192,7 +215,28 @@ class ReaderViewModel
             }
         }
 
-        fun ttsSeekAndPlay(index: Int) = ttsManager.seekAndPlay(index)
+        fun ttsSeekAndPlay(index: Int) {
+            val currentState = _state.value
+            if (index in currentState.paragraphs.indices &&
+                appliedTtsParagraphCount > 0 &&
+                index >= appliedTtsParagraphCount
+            ) {
+                isReloadingTtsForSeek = ttsManager.state.value.isPlaying
+                isUserSeekOverrideActive = true
+                appliedTtsParagraphCount = currentState.paragraphs.size
+                _state.update { it.copy(ttsSkippedParagraphCount = 0) }
+                ttsManager.setContent(currentState.content, currentState.chapterTitle)
+            }
+            ttsManager.seekAndPlay(index)
+        }
+
+        private data class ProcessedChapterData(
+            val content: String,
+            val paragraphs: ImmutableList<String>,
+            val ttsContent: String,
+            val ttsParagraphCount: Int,
+            val ttsSkippedParagraphCount: Int,
+        )
 
         data class ReaderState(
             val chapterTitle: String = "",
@@ -229,6 +273,11 @@ class ReaderViewModel
             val pokemonLookupEnabled: Boolean = true,
             val paragraphPokemonMatches: ImmutableMap<Int, ImmutableList<PokemonMatchRange>> = persistentMapOf(),
             val selectedPokemon: PokemonSelection? = null,
+            // TTS Author Note Skip (Hướng 1 + Hướng 2)
+            val ttsSkipAuthorNoteEnabled: Boolean = true,
+            val storyTtsEndSkipConfig: StoryTtsEndSkipConfig = StoryTtsEndSkipConfig(),
+            val ttsSkippedParagraphCount: Int = 0,
+            val selectedVoiceName: String = "",
             val snackbarMessage: String? = null,
         )
 
@@ -261,6 +310,9 @@ class ReaderViewModel
 
         @Volatile
         private var currentScrollPosition: Int = 0
+        private var appliedTtsParagraphCount: Int = 0
+        private var isReloadingTtsForSeek: Boolean = false
+        private var isUserSeekOverrideActive: Boolean = false
 
         internal var workDispatcher: kotlinx.coroutines.CoroutineDispatcher = defaultWorkDispatcher
         internal var timeProvider: () -> Long = { System.currentTimeMillis() }
@@ -279,6 +331,7 @@ class ReaderViewModel
                 is ReaderIntent.SetLineSpacing -> setLineSpacing(intent.spacing)
                 is ReaderIntent.SetReaderTheme -> setReaderTheme(intent.theme)
                 is ReaderIntent.SetFontFamily -> setFontFamily(intent.family)
+                is ReaderIntent.SetTtsVoice -> setTtsVoice(intent.voiceName)
                 is ReaderIntent.ToggleSettings -> toggleSettings()
                 is ReaderIntent.ToggleBars -> toggleBarsVisibility()
                 is ReaderIntent.ToggleChapterList -> toggleChapterList()
@@ -319,6 +372,11 @@ class ReaderViewModel
                 is ReaderIntent.TogglePokemonLookup -> togglePokemonLookup()
                 is ReaderIntent.SelectPokemon -> selectPokemon(intent.match)
                 is ReaderIntent.DismissPokemonDialog -> dismissPokemonDialog()
+                is ReaderIntent.ToggleTtsSkipAuthorNote -> toggleTtsSkipAuthorNote()
+                is ReaderIntent.ToggleStoryTtsEndSkip -> toggleStoryTtsEndSkip()
+                is ReaderIntent.SetStoryTtsSkipLastParagraphs -> setStoryTtsSkipLastParagraphs(intent.count)
+                is ReaderIntent.AddStoryTtsCustomMarker -> addStoryTtsCustomMarker(intent.marker)
+                is ReaderIntent.RemoveStoryTtsCustomMarker -> removeStoryTtsCustomMarker(intent.marker)
                 is ReaderIntent.OnReaderResumed -> onReaderResumed()
                 is ReaderIntent.OnReaderPaused -> onReaderPaused()
                 is ReaderIntent.ClearSnackbar -> clearSnackbar()
@@ -359,6 +417,12 @@ class ReaderViewModel
                         prefetchCount = prefs.getIntSafe(SettingsKeys.PREFETCH_CHAPTERS, 0)
                         val savedAutoScrollSpeed = prefs.getIntSafe(SettingsKeys.AUTO_SCROLL_SPEED, 3)
                         val pokemonLookupEnabled = prefs[SettingsKeys.POKEMON_LOOKUP_ENABLED] ?: true
+                        val ttsSkipAuthorNoteEnabled = prefs[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] ?: true
+                        val storyTtsEndSkipConfig =
+                            TtsAuthorNoteSkipHelper.getStoryConfig(
+                                prefs[SettingsKeys.STORY_TTS_END_SKIP_CONFIGS],
+                                storyId,
+                            )
 
                         ttsManager.setSpeed(defaultSpeed)
                         ttsManager.setPitch(defaultPitch)
@@ -398,6 +462,9 @@ class ReaderViewModel
                                 storyReplacements = storyCustomReplacements.toImmutableList(),
                                 autoScrollSpeed = savedAutoScrollSpeed,
                                 pokemonLookupEnabled = pokemonLookupEnabled,
+                                ttsSkipAuthorNoteEnabled = ttsSkipAuthorNoteEnabled,
+                                storyTtsEndSkipConfig = storyTtsEndSkipConfig,
+                                selectedVoiceName = defaultVoice,
                             )
                         }
                     }
@@ -425,9 +492,12 @@ class ReaderViewModel
                             ttsState.currentParagraph >= ttsState.totalParagraphs - 1
                     val justStopped = prevPlaying && !ttsState.isPlaying && !ttsState.isPaused
 
-                    if (justStopped && atLastParagraph) {
+                    if (justStopped && atLastParagraph && !isReloadingTtsForSeek) {
                         // Auto-advance to next chapter
                         autoNextChapter()
+                    }
+                    if (justStopped || (ttsState.isPlaying && ttsState.totalParagraphs >= appliedTtsParagraphCount)) {
+                        isReloadingTtsForSeek = false
                     }
 
                     prevPlaying = ttsState.isPlaying
@@ -499,7 +569,9 @@ class ReaderViewModel
             globalCustom: List<TextReplacementItem>,
             storyReplace: Boolean,
             storyCustom: List<TextReplacementItem>,
-        ): Pair<String, ImmutableList<String>> =
+            globalSkipEnabled: Boolean = _state.value.ttsSkipAuthorNoteEnabled,
+            storyConfig: StoryTtsEndSkipConfig = _state.value.storyTtsEndSkipConfig,
+        ): ProcessedChapterData =
             kotlinx.coroutines.withContext(workDispatcher) {
                 var processed = rawContent
                 if (autoFormat) {
@@ -507,21 +579,39 @@ class ReaderViewModel
                         com.personal.apptruyen.util.TextFormatHelper
                             .formatChapter(processed)
                 }
-                processed =
+                val replaceTransform: (String) -> String = { input ->
                     TextReplacementHelper.applyAllReplacementItems(
-                        processed,
+                        input,
                         textReplace,
                         globalCustom,
                         storyReplace,
                         storyCustom,
                     )
+                }
+                processed = replaceTransform(processed)
                 val splitParagraphs =
                     if (processed.isBlank()) {
                         persistentListOf()
                     } else {
                         TtsManager.splitIntoParagraphs(processed).toImmutableList()
                     }
-                processed to splitParagraphs
+                val ttsFiltered =
+                    TtsAuthorNoteSkipHelper.filterChapterForTts(
+                        processedContent = processed,
+                        splitParagraphs = splitParagraphs,
+                        globalSkipEnabled = globalSkipEnabled,
+                        storyConfig = storyConfig,
+                        rawContent = rawContent,
+                        autoFormatEnabled = autoFormat,
+                        textReplacementTransform = replaceTransform,
+                    )
+                ProcessedChapterData(
+                    content = processed,
+                    paragraphs = splitParagraphs,
+                    ttsContent = ttsFiltered.ttsContent,
+                    ttsParagraphCount = ttsFiltered.ttsParagraphs.size,
+                    ttsSkippedParagraphCount = ttsFiltered.skippedParagraphCount,
+                )
             }
 
         private fun reprocessCurrentChapter() {
@@ -539,7 +629,7 @@ class ReaderViewModel
                     try {
                         settingsLoadedDeferred.await()
                         val s = _state.value
-                        val (processed, splitParagraphs) =
+                        val processedChapter =
                             processRawChapterContent(
                                 rawContent = cachedRaw.content,
                                 autoFormat = s.autoFormatEnabled,
@@ -547,17 +637,47 @@ class ReaderViewModel
                                 globalCustom = customReplacements,
                                 storyReplace = storyReplacementsEnabled,
                                 storyCustom = storyCustomReplacements,
+                                globalSkipEnabled = s.ttsSkipAuthorNoteEnabled,
+                                storyConfig = s.storyTtsEndSkipConfig,
                             )
+                        val isTtsIdle = !ttsManager.state.value.isPlaying && !ttsManager.state.value.isPaused
+                        if (isTtsIdle) {
+                            isUserSeekOverrideActive = false
+                        }
+                        val wasFullContent = !isTtsIdle && isUserSeekOverrideActive && s.paragraphs.isNotEmpty()
+                        appliedTtsParagraphCount =
+                            if (isTtsIdle || !wasFullContent) {
+                                processedChapter.ttsParagraphCount
+                            } else {
+                                processedChapter.paragraphs.size
+                            }
+                        val effectiveSkippedCount =
+                            if (isTtsIdle) {
+                                processedChapter.ttsSkippedParagraphCount
+                            } else {
+                                (processedChapter.paragraphs.size - appliedTtsParagraphCount).coerceAtLeast(0)
+                            }
                         _state.update {
                             it.copy(
-                                content = processed,
-                                paragraphs = splitParagraphs,
+                                content = processedChapter.content,
+                                paragraphs = processedChapter.paragraphs,
                                 initialScrollIndex = currentScrollPosition,
+                                ttsSkippedParagraphCount = effectiveSkippedCount,
                             )
                         }
-                        refreshPokemonMatches(splitParagraphs, _state.value.pokemonLookupEnabled)
-                        if (!ttsManager.state.value.isPlaying && !ttsManager.state.value.isPaused) {
-                            ttsManager.setContent(processed, _state.value.chapterTitle)
+                        refreshPokemonMatches(processedChapter.paragraphs, _state.value.pokemonLookupEnabled)
+                        if (isTtsIdle) {
+                            ttsManager.setContent(processedChapter.ttsContent, _state.value.chapterTitle)
+                        } else {
+                            val textToLoad = if (wasFullContent) processedChapter.content else processedChapter.ttsContent
+                            val currentParagraph = ttsManager.state.value.currentParagraph
+                            val maxIdx = (appliedTtsParagraphCount - 1).coerceAtLeast(0)
+                            val targetParagraph = currentParagraph.coerceIn(0, maxIdx)
+                            ttsManager.updateContentPreservingState(
+                                textToLoad,
+                                _state.value.chapterTitle,
+                                targetParagraph,
+                            )
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
@@ -584,6 +704,7 @@ class ReaderViewModel
             autoPlay: Boolean = false,
             scrollToEnd: Boolean = false,
             restoreSavedScroll: Boolean = false,
+            pausedTts: Boolean = false,
         ) {
             loadChapterJob?.cancel()
             reprocessJob?.cancel()
@@ -637,7 +758,7 @@ class ReaderViewModel
                             currentScrollPosition = 0
                         }
 
-                        val (content, splitParagraphs) =
+                        val processedChapter =
                             processRawChapterContent(
                                 rawContent = result.content,
                                 autoFormat = _state.value.autoFormatEnabled,
@@ -645,6 +766,8 @@ class ReaderViewModel
                                 globalCustom = customReplacements,
                                 storyReplace = storyReplacementsEnabled,
                                 storyCustom = storyCustomReplacements,
+                                globalSkipEnabled = _state.value.ttsSkipAuthorNoteEnabled,
+                                storyConfig = _state.value.storyTtsEndSkipConfig,
                             )
 
                         val chapter = chapters.find { it.chapterNumber == number }
@@ -653,11 +776,14 @@ class ReaderViewModel
                             result.title?.takeIf { it.isNotBlank() }
                                 ?: chapter?.title ?: "Chương $number"
                         val maxChapter = if (chapters.isNotEmpty()) chapters.maxOf { it.chapterNumber } else 0
+                        isUserSeekOverrideActive = false
+                        appliedTtsParagraphCount = processedChapter.ttsParagraphCount
                         _state.update {
                             it.copy(
                                 chapterTitle = title,
-                                content = content,
-                                paragraphs = splitParagraphs,
+                                content = processedChapter.content,
+                                paragraphs = processedChapter.paragraphs,
+                                ttsSkippedParagraphCount = processedChapter.ttsSkippedParagraphCount,
                                 isLoading = false,
                                 isLoadingPrevChapter = false,
                                 scrollToEnd = scrollToEnd,
@@ -667,15 +793,18 @@ class ReaderViewModel
                                 hasPrevChapter = number > 1,
                             )
                         }
-                        refreshPokemonMatches(splitParagraphs, _state.value.pokemonLookupEnabled)
+                        refreshPokemonMatches(processedChapter.paragraphs, _state.value.pokemonLookupEnabled)
 
                         // Set content for TTS
+                        isReloadingTtsForSeek = false
                         if (autoPlay) {
                             // Auto-advance: don't stop foreground service to avoid
                             // Android 12+ startForeground restriction from background
-                            ttsManager.setContentForAutoAdvance(content, title)
+                            ttsManager.setContentForAutoAdvance(processedChapter.ttsContent, title)
+                        } else if (pausedTts) {
+                            ttsManager.setContentPaused(processedChapter.ttsContent, title)
                         } else {
-                            ttsManager.setContent(content, title)
+                            ttsManager.setContent(processedChapter.ttsContent, title)
                         }
 
                         // Auto-play if requested
@@ -774,18 +903,18 @@ class ReaderViewModel
             val currentNum = _state.value.currentChapterNumber
             val nextNum = currentNum + 1
             val nextChapter = chapters.find { it.chapterNumber == nextNum }
-            // Only auto-play if TTS was already active (playing or paused)
-            val wasActive = ttsManager.state.value.isPlaying || ttsManager.state.value.isPaused
+            val wasPlaying = ttsManager.state.value.isPlaying
+            val wasPaused = ttsManager.state.value.isPaused
             // Use pause() when active to keep foreground service alive (Android 12+)
-            if (wasActive) ttsManager.pause() else ttsManager.stop()
+            if (wasPlaying || wasPaused) ttsManager.pause() else ttsManager.stop()
             if (nextChapter != null) {
                 recordChapterReadOnTransition(nextNum)
-                loadChapter(nextNum, nextChapter.url, autoPlay = wasActive)
+                loadChapter(nextNum, nextChapter.url, autoPlay = wasPlaying, pausedTts = wasPaused)
             } else {
                 val constructedUrl = tryConstructChapterUrl(chapterUrl, nextNum)
                 if (constructedUrl != null) {
                     recordChapterReadOnTransition(nextNum)
-                    loadChapter(nextNum, constructedUrl, autoPlay = wasActive)
+                    loadChapter(nextNum, constructedUrl, autoPlay = wasPlaying, pausedTts = wasPaused)
                 }
             }
         }
@@ -846,18 +975,18 @@ class ReaderViewModel
             val prevNum = currentNum - 1
             if (prevNum < 1) return
             val prevChapter = chapters.find { it.chapterNumber == prevNum }
-            // Only auto-play if TTS was already active (playing or paused)
-            val wasActive = ttsManager.state.value.isPlaying || ttsManager.state.value.isPaused
+            val wasPlaying = ttsManager.state.value.isPlaying
+            val wasPaused = ttsManager.state.value.isPaused
             // Use pause() when active to keep foreground service alive (Android 12+)
-            if (wasActive) ttsManager.pause() else ttsManager.stop()
+            if (wasPlaying || wasPaused) ttsManager.pause() else ttsManager.stop()
             if (prevChapter != null) {
                 recordChapterReadOnTransition(prevNum)
-                loadChapter(prevNum, prevChapter.url, autoPlay = wasActive)
+                loadChapter(prevNum, prevChapter.url, autoPlay = wasPlaying, pausedTts = wasPaused)
             } else {
                 val constructedUrl = tryConstructChapterUrl(chapterUrl, prevNum)
                 if (constructedUrl != null) {
                     recordChapterReadOnTransition(prevNum)
-                    loadChapter(prevNum, constructedUrl, autoPlay = wasActive)
+                    loadChapter(prevNum, constructedUrl, autoPlay = wasPlaying, pausedTts = wasPaused)
                 }
             }
         }
@@ -912,6 +1041,14 @@ class ReaderViewModel
             _state.value = _state.value.copy(fontFamily = fontFamily)
             viewModelScope.launch {
                 dataStore.edit { it[SettingsKeys.FONT_FAMILY] = fontFamily.ordinal }
+            }
+        }
+
+        fun setTtsVoice(voiceName: String) {
+            _state.update { it.copy(selectedVoiceName = voiceName) }
+            ttsManager.setVoice(voiceName)
+            viewModelScope.launch {
+                dataStore.edit { it[SettingsKeys.TTS_VOICE] = voiceName }
             }
         }
 
@@ -1137,6 +1274,82 @@ class ReaderViewModel
             _state.update { it.copy(snackbarMessage = null) }
         }
 
+        // ── TTS Author Note Skip (Hướng 1 + Hướng 2) ──
+
+        fun toggleTtsSkipAuthorNote() {
+            isUserSeekOverrideActive = false
+            val newValue = !_state.value.ttsSkipAuthorNoteEnabled
+            _state.update { it.copy(ttsSkipAuthorNoteEnabled = newValue) }
+            viewModelScope.launch {
+                dataStore.edit { it[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] = newValue }
+            }
+            reprocessCurrentChapter()
+        }
+
+        fun toggleStoryTtsEndSkip() {
+            updateStoryTtsSkipConfig { it.copy(enabled = !it.enabled) }
+        }
+
+        fun setStoryTtsSkipLastParagraphs(count: Int) {
+            val clamped = count.coerceIn(0, TtsAuthorNoteSkipHelper.MAX_SKIP_LAST_PARAGRAPHS)
+            updateStoryTtsSkipConfig { it.copy(skipLastParagraphs = clamped) }
+        }
+
+        fun addStoryTtsCustomMarker(marker: String) {
+            val trimmed = marker.trim()
+            if (trimmed.length < TtsAuthorNoteSkipHelper.MIN_CUSTOM_MARKER_LENGTH) return
+            updateStoryTtsSkipConfig { current ->
+                current.copy(
+                    customMarkers = TtsAuthorNoteSkipHelper.sanitizeCustomMarkers(current.customMarkers + trimmed),
+                )
+            }
+        }
+
+        fun removeStoryTtsCustomMarker(marker: String) {
+            val targetNorm = marker.trim().lowercase(java.util.Locale.ROOT)
+            updateStoryTtsSkipConfig { current ->
+                current.copy(
+                    customMarkers =
+                        TtsAuthorNoteSkipHelper.sanitizeCustomMarkers(
+                            current.customMarkers.filterNot { it.trim().lowercase(java.util.Locale.ROOT) == targetNorm },
+                        ),
+                )
+            }
+        }
+
+        private fun updateStoryTtsSkipConfig(transform: (StoryTtsEndSkipConfig) -> StoryTtsEndSkipConfig) {
+            isUserSeekOverrideActive = false
+            val updatedLocal = transform(_state.value.storyTtsEndSkipConfig)
+            val normalizedLocal =
+                StoryTtsEndSkipConfig(
+                    enabled = updatedLocal.enabled,
+                    skipLastParagraphs =
+                        updatedLocal.skipLastParagraphs.coerceIn(
+                            0,
+                            TtsAuthorNoteSkipHelper.MAX_SKIP_LAST_PARAGRAPHS,
+                        ),
+                    customMarkers = TtsAuthorNoteSkipHelper.sanitizeCustomMarkers(updatedLocal.customMarkers),
+                )
+            _state.update { it.copy(storyTtsEndSkipConfig = normalizedLocal) }
+            viewModelScope.launch {
+                dataStore.edit { prefs ->
+                    val (newJson, syncedConfig) =
+                        TtsAuthorNoteSkipHelper.updateStoryConfigInJson(
+                            existingJson = prefs[SettingsKeys.STORY_TTS_END_SKIP_CONFIGS],
+                            storyId = storyId,
+                            transform = transform,
+                        )
+                    if (newJson.isEmpty()) {
+                        prefs.remove(SettingsKeys.STORY_TTS_END_SKIP_CONFIGS)
+                    } else {
+                        prefs[SettingsKeys.STORY_TTS_END_SKIP_CONFIGS] = newJson
+                    }
+                    _state.update { it.copy(storyTtsEndSkipConfig = syncedConfig) }
+                }
+            }
+            reprocessCurrentChapter()
+        }
+
         private suspend fun reloadStoryReplacements() {
             val data = textReplacementRepository.getStoryReplacements(storyId)
             if (data != null) {
@@ -1161,11 +1374,12 @@ class ReaderViewModel
                 _state.update { it.copy(showChapterList = false) }
                 return
             }
-            val wasActive = ttsManager.state.value.isPlaying || ttsManager.state.value.isPaused
-            ttsManager.stop()
+            val wasPlaying = ttsManager.state.value.isPlaying
+            val wasPaused = ttsManager.state.value.isPaused
+            if (wasPlaying || wasPaused) ttsManager.pause() else ttsManager.stop()
             _state.value = _state.value.copy(showChapterList = false)
             recordChapterReadOnTransition(chapter.chapterNumber)
-            loadChapter(chapter.chapterNumber, chapter.url, autoPlay = wasActive)
+            loadChapter(chapter.chapterNumber, chapter.url, autoPlay = wasPlaying, pausedTts = wasPaused)
         }
 
         fun saveScrollPosition(
@@ -1245,22 +1459,30 @@ class ReaderViewModel
             super.onCleared()
             ttsManager.stop() // stop() not shutdown() — TtsManager is @Singleton
 
-            val chapterNum = _state.value.currentChapterNumber
-            val scrollPos = currentScrollPosition
-            // Final save reading progress — backup vì DisposableEffect onDispose()
-            // có thể không kịp chạy trước onCleared()
-            appScope.launch {
-                try {
-                    readingProgressRepository.saveReadingProgress(
-                        ReadingProgress(
-                            storyId = storyId,
-                            lastChapterNumber = chapterNum,
-                            scrollPosition = scrollPos,
-                        ),
-                    )
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    // non-fatal
+            val currentState = _state.value
+            if (!currentState.isLoading &&
+                !currentState.isLoadingNextChapter &&
+                !currentState.isLoadingPrevChapter &&
+                currentState.error == null &&
+                currentState.paragraphs.isNotEmpty()
+            ) {
+                val chapterNum = currentState.currentChapterNumber
+                val scrollPos = currentScrollPosition
+                // Final save reading progress — backup vì DisposableEffect onDispose()
+                // có thể không kịp chạy trước onCleared()
+                appScope.launch {
+                    try {
+                        readingProgressRepository.saveReadingProgress(
+                            ReadingProgress(
+                                storyId = storyId,
+                                lastChapterNumber = chapterNum,
+                                scrollPosition = scrollPos,
+                            ),
+                        )
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        // non-fatal
+                    }
                 }
             }
 
