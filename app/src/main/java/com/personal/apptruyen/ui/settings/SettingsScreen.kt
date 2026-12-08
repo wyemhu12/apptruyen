@@ -567,7 +567,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Bỏ qua lời tác giả cuối chương", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "Tự động bỏ phần PS, cảm ơn donate, cầu phiếu ở cuối chương khi nghe TTS",
+                                "Tự động bỏ phần PS, cảm ơn, cầu phiếu và chữ ký nhúng/dịch khi nghe TTS",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -126,6 +126,7 @@ class SearchViewModel
 
         private var lastObservedSource: String? = null
         private var lastSubmittedQuery: String = ""
+        private var appliedInitialQuery: String? = null
 
         init {
             loadGenres()
@@ -205,6 +206,18 @@ class SearchViewModel
 
         fun onQueryChange(query: String) {
             _state.value = _state.value.copy(query = query)
+        }
+
+        /**
+         * Apply initial route query at most once per ViewModel lifecycle so Back navigation
+         * never re-triggers search or wipes scroll position.
+         */
+        fun initializeQueryIfNeeded(initialQuery: String) {
+            val trimmed = initialQuery.trim()
+            if (trimmed.isBlank() || appliedInitialQuery == trimmed) return
+            appliedInitialQuery = trimmed
+            onQueryChange(trimmed)
+            search()
         }
 
         fun search() {

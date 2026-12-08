@@ -1,10 +1,10 @@
 package com.personal.apptruyen.ui.home
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,7 +26,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.apptruyen.data.model.ReadingProgress
 import com.personal.apptruyen.data.model.Story
 import com.personal.apptruyen.ui.components.AnimatedEmptyState
+import com.personal.apptruyen.ui.components.BoundedAnimatedKeyStore
+import com.personal.apptruyen.ui.components.FadeInListItem
 import com.personal.apptruyen.ui.components.StoryCardPremium
+import com.personal.apptruyen.ui.components.rememberBoundedAnimatedKeys
 import com.personal.apptruyen.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -46,6 +49,8 @@ fun HomeScreen(
     val readingStats by viewModel.readingStats.collectAsStateWithLifecycle()
 
     val pagerState = rememberPagerState(pageCount = { 2 })
+    val readingListState = rememberLazyListState()
+    val animatedKeys = rememberBoundedAnimatedKeys()
     val coroutineScope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
@@ -172,6 +177,8 @@ fun HomeScreen(
                                             ReadingListContent(
                                                 stories = recentlyRead,
                                                 progressMap = progressMap,
+                                                listState = readingListState,
+                                                animatedKeys = animatedKeys,
                                                 onStoryClick = onStoryClick,
                                                 onDeleteClick = { story -> storyToDelete = story },
                                             )
@@ -324,23 +331,22 @@ private fun PremiumTabRow(
 private fun ReadingListContent(
     stories: List<Story>,
     progressMap: Map<String, ReadingProgress>,
+    listState: LazyListState,
+    animatedKeys: BoundedAnimatedKeyStore,
     onStoryClick: (String, String) -> Unit,
     onDeleteClick: (Story) -> Unit,
 ) {
-    val animatedKeys = remember { mutableSetOf<String>() }
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(stories, key = { _, it -> "${it.sourceId}:${it.id}" }) { index, story ->
+        itemsIndexed(
+            items = stories,
+            key = { _, it -> "${it.sourceId}:${it.id}" },
+            contentType = { _, _ -> "reading_story_card" },
+        ) { index, story ->
             val storyKey = "${story.sourceId}:${story.id}"
-            val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
-            var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
-            LaunchedEffect(storyKey) {
-                animatedKeys.add(storyKey)
-                visible = true
-            }
-
             val progress = progressMap[story.id]
             val readFraction =
                 if (progress != null && story.totalChapters > 0) {
@@ -349,14 +355,11 @@ private fun ReadingListContent(
                     0f
                 }
 
-            AnimatedVisibility(
-                visible = visible,
-                enter =
-                    fadeIn(tween(300, delayMillis = (index % 8) * 50)) +
-                        slideInVertically(
-                            initialOffsetY = { 60 },
-                            animationSpec = tween(400, delayMillis = (index % 8) * 50),
-                        ),
+            FadeInListItem(
+                itemKey = storyKey,
+                animatedKeys = animatedKeys,
+                durationMillis = 220,
+                delayMillis = (index % 8) * 30,
             ) {
                 // Card with trailing delete icon
                 Row(
@@ -395,7 +398,7 @@ private fun ReadingListContent(
         }
 
         // Bottom spacer
-        item {
+        item(key = "bottom_spacer", contentType = "spacer") {
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
@@ -615,7 +618,7 @@ private fun ReadingStatsTab(
         }
 
         // Bottom spacer
-        item {
+        item(key = "bottom_spacer", contentType = "spacer") {
             Spacer(modifier = Modifier.height(16.dp))
         }
     }

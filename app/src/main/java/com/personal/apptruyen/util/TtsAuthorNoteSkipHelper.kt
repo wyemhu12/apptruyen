@@ -5,123 +5,37 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.Normalizer
-import java.util.Locale
-
-data class StoryTtsEndSkipConfig(
-    val enabled: Boolean = false,
-    val skipLastParagraphs: Int = 0,
-    val customMarkers: ImmutableList<String> = persistentListOf(),
-) {
-    val hasActiveRule: Boolean
-        get() = enabled && (skipLastParagraphs > 0 || customMarkers.isNotEmpty())
-
-    val isDefault: Boolean
-        get() = !enabled && skipLastParagraphs == 0 && customMarkers.isEmpty()
-
-    fun normalized(): StoryTtsEndSkipConfig =
-        copy(
-            skipLastParagraphs = skipLastParagraphs.coerceIn(0, TtsAuthorNoteSkipHelper.MAX_SKIP_LAST_PARAGRAPHS),
-            customMarkers = TtsAuthorNoteSkipHelper.sanitizeCustomMarkers(customMarkers),
-        )
-}
-
-data class TtsFilteredChapterResult(
-    val ttsContent: String,
-    val ttsParagraphs: List<String>,
-    val skippedParagraphCount: Int,
-)
 
 /**
- * Helper nhận diện và cắt bỏ lời tác giả / phần cảm ơn ở cuối chương chỉ dành cho luồng đọc TTS (Hướng 1 + Hướng 2).
+ * Helper nhận diện và cắt bỏ lời tác giả / phần cảm ơn cuối chương và chữ ký nhúng/dịch
+ * chỉ dành cho luồng đọc TTS (Hướng 1 + Hướng 2), giữ nguyên 100% văn bản hiển thị trên ReaderScreen.
  */
 object TtsAuthorNoteSkipHelper {
     const val MIN_TAIL_PARAGRAPHS = 3
-    const val MAX_TAIL_PARAGRAPHS = 12
+    const val MAX_TAIL_PARAGRAPHS = 15
     const val MAX_SKIP_LAST_PARAGRAPHS = 5
     const val MIN_CUSTOM_MARKER_LENGTH = 2
     private const val MAX_INTERMEDIATE_PARAGRAPH_LENGTH = 350
     private const val MIN_ANCHOR_KEY_LENGTH = 6
 
-    private val WHITESPACE_AND_NBSP_REGEX = Regex("[\\s\\u00A0\\u2007\\u202F]+")
-    private val ANCHOR_TOKEN_REGEX = Regex("[\\p{L}\\p{N}]+")
     private val RAW_PARAGRAPH_SPLIT_REGEX = Regex("\\r?\\n\\s*\\r?\\n")
 
-    // Khớp chính xác tập ký tự lặp bị TextFormatHelper.SPECIAL_CHARS_NOISE_REGEX xóa
-    private val RAW_NOISE_SEPARATOR_REGEX = Regex("^([*~^=+_%$#@&|/<>{\\[\\]\\\\])\\1{2,}$")
-    private val STANDALONE_SEPARATOR_REGEX =
-        Regex("^(?:[-–—―─*=~_+]{3,}|([*~^=+_%$#@&|/<>{\\[\\]\\\\])\\1{2,})$")
-    private val INLINE_LEADING_SEPARATOR_REGEX = Regex("^(?:[-–—―─*=~_+]{3,})\\s+(.+)$", RegexOption.DOT_MATCHES_ALL)
+    private data class TailCutDecision(
+        val cutIndex: Int,
+        val trimmedParagraphIndex: Int? = null,
+        val trimmedParagraphText: String? = null,
+        val isPartialParagraphTrim: Boolean = false,
+    )
 
-    private val LEADING_WRAPPERS_REGEX = Regex("^[\\s\"“‘'「『«(\\[（【\\-–—―*]+")
-    private val INLINE_QUOTED_SPEECH_REGEX =
-        Regex("(?:\"[^\"\\n]{1,300}\"|“[^”\\n]{1,300}”|‘[^’\\n]{1,300}’|「[^」\\n]{1,300}」|『[^』\\n]{1,300}』|«[^»\\n]{1,300}»)")
-    private val DIALOGUE_OPEN_QUOTES = setOf('"', '“', '‘', '\'', '「', '『', '«')
-    private val DIALOGUE_CLOSE_QUOTES = setOf('"', '”', '’', '\'', '」', '』', '»')
-    private val DIALOGUE_DASHES = setOf('-', '–', '—', '―')
+    private sealed interface ParagraphTailAction {
+        data object None : ParagraphTailAction
 
-    // Dấu mốc kết thúc chương độc lập: ( tấu chương xong ), ( bản chương hoàn ), ( hết chương ), （本章完）...
-    private val CHAPTER_END_MARKER_REGEX =
-        Regex(
-            "^[\\s(\\[（【「『«\\-–—―*~]*(?:tấu chương (?:xong|hoàn)|bản chương (?:xong|hoàn|kết thúc)|hoàn bản chương|" +
-                "chương này (?:xong|hoàn|kết thúc)|(?:hết|xong|kết thúc) chương(?: này)?|本章完|本章结束|本章完结)[\\s.!?~)…\\]）】」』»\\-–—―*]*$",
-        )
+        data object FullCut : ParagraphTailAction
 
-    // Nhóm A1: Tiền tố lời tác giả tường minh (bắt buộc có dấu phân cách hoặc ngoặc đóng)
-    private val EXPLICIT_SHORT_PREFIX_REGEX =
-        Regex("^(?:ps[1-5]?|p/s|p\\.s[1-5]?|ｐｓ[1-5１-５]?)\\s*[:：\\-–—.!~,，、;；…)\\]）】」』\\s]|^(?:ngoài lề|tái bút)\\s*[:：\\-–—.!~)\\]）】」』]")
-    private val EXPLICIT_PHRASE_PREFIX_REGEX =
-        Regex(
-            "^(?:lời tác giả|tác giả nói|tác giả có lời(?: muốn nói)?|tác giả nhắn(?: nhủ)?|lời của tác giả|" +
-                "đôi lời(?: của)? tác giả|tác giả đôi lời|tâm sự tác giả|tâm sự của tác giả)\\s*([:：\\-–—.!~)\\]）】」』])(.*)$",
-        )
-
-    // Nhóm A2: Tiền tố chú thích dịch giả / converter & tiểu kịch trường (yêu cầu isValidTailSuffixFrom)
-    private val TRANSLATOR_OR_FOOTNOTE_PREFIX_REGEX =
-        Regex(
-            "^(?:t/n|tn|lời dịch giả|lời người dịch|lời converter|chú thích của tác giả|chú thích của dịch giả|" +
-                "chú thích|tiểu kịch trường|kịch trường nhỏ|phiên ngoại nhỏ(?: cuối chương)?)\\s*(?:([:：\\-–—.!~)\\]）】」』])(.*)|$)",
-        )
-
-    // Nhóm C: Từ cảm ơn (gồm cả Hán-Việt convert: cảm tạ, bái tạ, đa tạ...) + thuật ngữ xuất bản mạng đặc thù
-    private val THANKS_KEYWORD_REGEX =
-        Regex("(?<!thầm )(?<![\\p{L}\\p{N}])(?:cảm ơn|cám ơn|cảm tạ|bái tạ|đa tạ|tạ ơn|vạn tạ|khấp tạ|cung tạ|thanks|thank)(?![\\p{L}\\p{N}])")
-    private val WEB_NOVEL_DONATION_TERM_REGEX =
-        Regex(
-            "(?<![\\p{L}\\p{N}])(?:đánh thưởng|khen thưởng|tặng thưởng|donate|nguyệt phiếu|vé tháng|phiếu đề cử|vé đề cử|đề cử phiếu|" +
-                "bỏ phiếu đề cử|bỏ phiếu|bầu phiếu|phiếu cổ vũ|phiếu đánh giá|thúc canh|thôi cân|minh chủ|vạn thưởng|khởi điểm tệ|" +
-                "điểm xuất phát tệ|điểm tệ|thư hữu|sách hữu|độc giả|bạn đọc|theo dõi truyện|ủng hộ truyện|truy đọc|đặt mua chương|" +
-                "tự động đặt mua|tự đặt mua|full đặt mua|thủ đặt|chư vị đặt mua|đại gia đặt mua|bằng hữu đặt mua|độc giả đặt mua|" +
-                "đặt mua ủng hộ|đặt mua cổ vũ|dùng yêu phát điện|miễn phí lễ vật)(?![\\p{L}\\p{N}])",
-        )
-
-    // Nhóm D: Cụm từ xin phiếu / tương tác / than phiền điểm số Cà Chua (Fanqie) & Qidian
-    private val CAU_VOTE_REQUEST_REGEX =
-        Regex(
-            "(?<!(?:yêu|thỉnh|khẩn|nhu|mưu|truy|khấu|cưỡng|kêu|khất|mong|cần|địa|toàn|cơ|hoàn|kiến) )" +
-                "(?<![\\p{L}\\p{N}])cầu (?:nguyệt phiếu|vé tháng|phiếu đề cử|vé đề cử|đề cử|bỏ phiếu|" +
-                "đặt mua|tự động đặt mua|tự đặt mua|full đặt mua|thủ đặt|đặt đọc|truy đọc|đặt theo dõi|" +
-                "sưu tầm|phiếu đánh giá|phiếu|khen thưởng|đánh thưởng|donate|thúc canh|thôi cân|" +
-                "hoa tươi phiếu đánh giá|hoa tươi|rải hoa|vạn thưởng|hảo bình|ngũ tinh hảo bình)(?![\\p{L}\\p{N}])",
-        )
-    private val OTHER_CLOSING_AUTHOR_REGEX =
-        Regex(
-            "(?<![\\p{L}\\p{N}])(?:xin nguyệt phiếu|xin vé tháng|xin phiếu đề cử|xin vé đề cử|xin đề cử|" +
-                "xin một vé (?:nguyệt phiếu|vé tháng|phiếu đề cử|vé đề cử|đề cử|phiếu|ủng hộ)|" +
-                "nhớ bấm theo dõi|nhớ đề cử|nhớ bình chọn(?: phiếu| cho truyện)?|gia canh|nợ canh|bù canh|trả nợ chương|" +
-                "(?:hôm nay|ngày mai|mai) cập nhật (?:\\d+ )?(?:chương|canh)|" +
-                "cho điểm hệ thống|cho điểm vấn đề|quyển sách này cho điểm|sách mới cho điểm|" +
-                "cà chua sửa lại|đánh kém bình|ngũ tinh hảo bình|năm sao hảo bình|5 sao hảo bình|cho cái hảo bình|" +
-                "dùng yêu phát điện|chúc mọi người đọc truyện vui vẻ|chúc các bạn đọc truyện vui vẻ|" +
-                "cảm ơn mọi người đã đọc|cám ơn mọi người đã đọc|cảm ơn các bạn đã theo dõi|cám ơn các bạn đã theo dõi)(?![\\p{L}\\p{N}])",
-        )
-    private const val CANH_TOKEN =
-        "(?:canh ?(?:[1-5]|một|hai|ba|bốn|tư|năm)|(?:một|hai|ba|bốn|năm) canh|đệ (?:nhất|nhị|tam|tứ|ngũ) canh)"
-    private const val CANH_CTX =
-        "(?:chương|cập nhật|lên sóng|nguyệt phiếu|vé tháng|phiếu đề cử|vé đề cử|đề cử|bỏ phiếu|" +
-            "đặt mua|truy đọc|sưu tầm|khen thưởng|đánh thưởng|thúc canh|bù canh|nợ canh|gia canh|độc giả)"
-    private val CANH_UPDATE_CONTEXT_REGEX =
-        Regex("(?<![\\p{L}\\p{N}])(?:$CANH_TOKEN.{0,30}?$CANH_CTX|$CANH_CTX.{0,30}?$CANH_TOKEN)(?![\\p{L}\\p{N}])")
+        data class PartialTrim(
+            val trimmedText: String,
+        ) : ParagraphTailAction
+    }
 
     fun computeTailScanStartIndex(totalParagraphs: Int): Int {
         if (totalParagraphs <= 1) return 1
@@ -133,78 +47,32 @@ object TtsAuthorNoteSkipHelper {
         markers
             .map { it.trim() }
             .filter { it.length >= MIN_CUSTOM_MARKER_LENGTH }
-            .distinctBy { normalizeWhitespaceAndCase(it) }
+            .distinctBy { TtsAuthorNotePatterns.normalizeForMatching(it) }
             .toImmutableList()
 
-    fun normalizeForAnchor(text: String): String {
-        val nfcLower = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase(Locale.ROOT)
-        val joined = ANCHOR_TOKEN_REGEX.findAll(nfcLower).joinToString(" ") { it.value }
-        return joined.take(40).trim()
-    }
+    fun normalizeForAnchor(text: String): String = TtsAuthorNotePatterns.normalizeForAnchor(text)
 
-    private fun normalizeWhitespaceAndCase(text: String): String {
-        val nfcLower = Normalizer.normalize(text, Normalizer.Form.NFC).lowercase(Locale.ROOT)
-        return nfcLower.replace(WHITESPACE_AND_NBSP_REGEX, " ").trim()
-    }
+    fun isDialogueParagraph(paragraph: String): Boolean = TtsAuthorNotePatterns.isDialogueParagraph(paragraph)
 
-    private fun stripLeadingInlineSeparator(text: String): String {
-        val trimmed = text.trim()
-        val match = INLINE_LEADING_SEPARATOR_REGEX.matchEntire(trimmed) ?: return trimmed
-        return match.groupValues[1].trim()
-    }
+    fun isChapterEndMarkerParagraph(paragraph: String): Boolean = TtsAuthorNotePatterns.isChapterEndMarkerParagraph(paragraph)
 
-    fun isDialogueParagraph(paragraph: String): Boolean {
-        val trimmed = Normalizer.normalize(paragraph, Normalizer.Form.NFC).trim()
-        if (trimmed.isEmpty() || isExplicitAuthorPrefixParagraph(trimmed)) return false
-        val firstChar = trimmed.first()
-        if (firstChar in DIALOGUE_DASHES) return true
-        return firstChar in DIALOGUE_OPEN_QUOTES && trimmed.last() in DIALOGUE_CLOSE_QUOTES
-    }
+    fun isExplicitAuthorPrefixParagraph(paragraph: String): Boolean = TtsAuthorNotePatterns.isExplicitAuthorPrefixParagraph(paragraph)
 
-    fun isChapterEndMarkerParagraph(paragraph: String): Boolean {
-        val norm = normalizeWhitespaceAndCase(stripLeadingInlineSeparator(paragraph))
-        return norm.isNotEmpty() && CHAPTER_END_MARKER_REGEX.matches(norm)
-    }
+    fun isTranslatorOrFootnoteParagraph(paragraph: String): Boolean = TtsAuthorNotePatterns.isTranslatorOrFootnoteParagraph(paragraph)
 
-    fun isExplicitAuthorPrefixParagraph(paragraph: String): Boolean {
-        val norm = normalizeWhitespaceAndCase(stripLeadingInlineSeparator(paragraph))
-        val unwrapped = norm.replace(LEADING_WRAPPERS_REGEX, "")
-        if (unwrapped.isEmpty()) return false
-        if (EXPLICIT_SHORT_PREFIX_REGEX.containsMatchIn(unwrapped)) return true
-        val phraseMatch = EXPLICIT_PHRASE_PREFIX_REGEX.find(unwrapped) ?: return false
-        val remainder = phraseMatch.groupValues[2].trimStart()
-        return remainder.isEmpty() || remainder.first() !in DIALOGUE_OPEN_QUOTES
-    }
+    fun isSiteAttributionCreditParagraph(
+        paragraph: String,
+        isTailWindow: Boolean = true,
+    ): Boolean = TtsAuthorNotePatterns.isSiteAttributionCreditParagraph(paragraph, isTailWindow)
 
-    fun isTranslatorOrFootnoteParagraph(paragraph: String): Boolean {
-        val norm = normalizeWhitespaceAndCase(stripLeadingInlineSeparator(paragraph))
-        val unwrapped = norm.replace(LEADING_WRAPPERS_REGEX, "")
-        val match = TRANSLATOR_OR_FOOTNOTE_PREFIX_REGEX.find(unwrapped) ?: return false
-        val remainder = match.groupValues[2].trimStart()
-        return remainder.isEmpty() || remainder.first() !in DIALOGUE_OPEN_QUOTES
-    }
-
-    fun isStandaloneSeparatorLine(paragraph: String): Boolean =
-        STANDALONE_SEPARATOR_REGEX.matches(Normalizer.normalize(paragraph, Normalizer.Form.NFC).trim())
-
-    private fun matchesGroupCOrD(paragraph: String): Boolean {
-        val candidate = stripLeadingInlineSeparator(paragraph)
-        if (isDialogueParagraph(candidate)) return false
-        val norm = normalizeWhitespaceAndCase(INLINE_QUOTED_SPEECH_REGEX.replace(candidate, " "))
-        if (norm.isEmpty()) return false
-        if (THANKS_KEYWORD_REGEX.containsMatchIn(norm) && WEB_NOVEL_DONATION_TERM_REGEX.containsMatchIn(norm)) {
-            return true
-        }
-        return CAU_VOTE_REQUEST_REGEX.containsMatchIn(norm) ||
-            OTHER_CLOSING_AUTHOR_REGEX.containsMatchIn(norm) ||
-            CANH_UPDATE_CONTEXT_REGEX.containsMatchIn(norm)
-    }
+    fun isStandaloneSeparatorLine(paragraph: String): Boolean = TtsAuthorNotePatterns.isStandaloneSeparatorLine(paragraph)
 
     fun isAuthorNoteParagraph(paragraph: String): Boolean =
         isExplicitAuthorPrefixParagraph(paragraph) ||
             isTranslatorOrFootnoteParagraph(paragraph) ||
             isChapterEndMarkerParagraph(paragraph) ||
-            matchesGroupCOrD(paragraph)
+            isSiteAttributionCreditParagraph(paragraph, isTailWindow = true) ||
+            TtsAuthorNotePatterns.matchesGroupCOrD(paragraph)
 
     fun matchesCustomMarkers(
         paragraph: String,
@@ -212,8 +80,9 @@ object TtsAuthorNoteSkipHelper {
     ): Boolean {
         val cleanMarkers = sanitizeCustomMarkers(customMarkers)
         if (cleanMarkers.isEmpty()) return false
-        val normParagraph = normalizeWhitespaceAndCase(paragraph)
-        return normParagraph.isNotEmpty() && cleanMarkers.any { normParagraph.contains(normalizeWhitespaceAndCase(it)) }
+        val normParagraph = TtsAuthorNotePatterns.normalizeForMatching(paragraph)
+        return normParagraph.isNotEmpty() &&
+            cleanMarkers.any { normParagraph.contains(TtsAuthorNotePatterns.normalizeForMatching(it)) }
     }
 
     private fun isValidTailSuffixFrom(
@@ -236,41 +105,72 @@ object TtsAuthorNoteSkipHelper {
         return true
     }
 
-    private fun isConfirmedAuthorNoteAt(
+    private fun isConfirmedNoteText(
+        text: String,
+        paragraphs: List<String>,
+        paragraphIndex: Int,
+        globalSkipEnabled: Boolean,
+        activeCustomMarkers: List<String>,
+    ): Boolean {
+        if (matchesCustomMarkers(text, activeCustomMarkers)) return true
+        if (!globalSkipEnabled) return false
+        if (isExplicitAuthorPrefixParagraph(text)) return true
+        val needsSuffixValidation =
+            isTranslatorOrFootnoteParagraph(text) ||
+                isChapterEndMarkerParagraph(text) ||
+                isSiteAttributionCreditParagraph(text, isTailWindow = true) ||
+                TtsAuthorNotePatterns.matchesGroupCOrD(text)
+        return needsSuffixValidation && isValidTailSuffixFrom(paragraphs, paragraphIndex, activeCustomMarkers)
+    }
+
+    private fun resolveParagraphTailAction(
         paragraphs: List<String>,
         index: Int,
         globalSkipEnabled: Boolean,
         activeCustomMarkers: List<String>,
-    ): Boolean {
+    ): ParagraphTailAction {
         val p = paragraphs[index]
-        if (matchesCustomMarkers(p, activeCustomMarkers)) return true
-        if (!globalSkipEnabled) return false
-        if (isExplicitAuthorPrefixParagraph(p)) return true
-        if (isTranslatorOrFootnoteParagraph(p) || isChapterEndMarkerParagraph(p) || matchesGroupCOrD(p)) {
-            return isValidTailSuffixFrom(paragraphs, index, activeCustomMarkers)
+        if (p.contains('\n')) {
+            val lines = p.split('\n')
+            val cutLineIdx =
+                lines.indexOfFirst { line ->
+                    line.isNotBlank() && isConfirmedNoteText(line, paragraphs, index, globalSkipEnabled, activeCustomMarkers)
+                }
+            if (cutLineIdx >= 0) {
+                val kept = lines.take(cutLineIdx).filter { it.isNotBlank() }
+                return if (kept.none { TtsAuthorNotePatterns.normalizeForMatching(it).isNotEmpty() }) {
+                    ParagraphTailAction.FullCut
+                } else {
+                    ParagraphTailAction.PartialTrim(kept.joinToString("\n"))
+                }
+            }
         }
-        return false
-    }
-
-    fun filterTtsParagraphs(
-        paragraphs: List<String>,
-        globalSkipEnabled: Boolean = true,
-        storyConfig: StoryTtsEndSkipConfig? = null,
-        rawContent: String = "",
-        autoFormatEnabled: Boolean = false,
-        textReplacementTransform: ((String) -> String)? = null,
-    ): List<String> {
-        val total = paragraphs.size
-        if (total <= 1) return paragraphs
-        val activeCustomMarkers =
-            if (storyConfig?.enabled == true) sanitizeCustomMarkers(storyConfig.customMarkers) else persistentListOf()
-        val cutByMarkers =
-            findMarkerCutIndex(paragraphs, globalSkipEnabled, activeCustomMarkers, rawContent, autoFormatEnabled, textReplacementTransform)
-        val skipCount =
-            if (storyConfig?.enabled == true) storyConfig.skipLastParagraphs.coerceIn(0, MAX_SKIP_LAST_PARAGRAPHS) else 0
-        val cutByFixedCount = if (skipCount > 0) (total - skipCount).coerceAtLeast(1) else total
-        val finalCutIndex = minOf(cutByMarkers, cutByFixedCount).coerceIn(1, total)
-        return if (finalCutIndex == total) paragraphs else paragraphs.take(finalCutIndex)
+        val validSuffix = globalSkipEnabled && isValidTailSuffixFrom(paragraphs, index, activeCustomMarkers)
+        val isHeadFullNote =
+            matchesCustomMarkers(p, activeCustomMarkers) ||
+                (globalSkipEnabled && isExplicitAuthorPrefixParagraph(p)) ||
+                (
+                    validSuffix &&
+                        (
+                            isTranslatorOrFootnoteParagraph(p) ||
+                                isChapterEndMarkerParagraph(p) ||
+                                isSiteAttributionCreditParagraph(p, isTailWindow = true)
+                        )
+                )
+        if (isHeadFullNote) return ParagraphTailAction.FullCut
+        if (validSuffix) {
+            val rawOffset = TtsAuthorNotePatterns.findInlineTrailingCutOffset(p, true, true, true, isTailWindow = true)
+            if (rawOffset != null) {
+                val prefix = p.substring(0, rawOffset).trimEnd()
+                return if (TtsAuthorNotePatterns.normalizeForMatching(prefix).isEmpty()) {
+                    ParagraphTailAction.FullCut
+                } else {
+                    ParagraphTailAction.PartialTrim(prefix)
+                }
+            }
+            if (TtsAuthorNotePatterns.matchesGroupCOrD(p)) return ParagraphTailAction.FullCut
+        }
+        return ParagraphTailAction.None
     }
 
     private fun shouldCutAtSeparator(
@@ -286,42 +186,57 @@ object TtsAuthorNoteSkipHelper {
                 j == sepIndex + 1 ||
                     (paragraphs[sepIndex + 1].trim().length <= MAX_INTERMEDIATE_PARAGRAPH_LENGTH && !isDialogueParagraph(paragraphs[sepIndex + 1]))
             intermediateOk &&
-                isConfirmedAuthorNoteAt(paragraphs, j, globalSkipEnabled, activeCustomMarkers) &&
+                resolveParagraphTailAction(paragraphs, j, globalSkipEnabled, activeCustomMarkers) is ParagraphTailAction.FullCut &&
                 isValidTailSuffixFrom(paragraphs, j, activeCustomMarkers)
         }
     }
 
-    private fun findMarkerCutIndex(
+    private fun findTailCutDecision(
         paragraphs: List<String>,
         globalSkipEnabled: Boolean,
         activeCustomMarkers: List<String>,
         rawContent: String,
         autoFormatEnabled: Boolean,
         textReplacementTransform: ((String) -> String)?,
-    ): Int {
+    ): TailCutDecision {
         val total = paragraphs.size
-        if (!globalSkipEnabled && activeCustomMarkers.isEmpty()) return total
+        if (!globalSkipEnabled && activeCustomMarkers.isEmpty()) return TailCutDecision(total)
         val scanStartIndex = computeTailScanStartIndex(total)
-        var cutByMarkers = total
+        var decision = TailCutDecision(total)
+
         for (i in scanStartIndex until total) {
-            val isNoteCut = isConfirmedAuthorNoteAt(paragraphs, i, globalSkipEnabled, activeCustomMarkers)
-            val isSepCut =
-                globalSkipEnabled &&
-                    isStandaloneSeparatorLine(paragraphs[i]) &&
-                    shouldCutAtSeparator(paragraphs, i, globalSkipEnabled, activeCustomMarkers)
-            if (isNoteCut || isSepCut) {
-                cutByMarkers = i
+            if (globalSkipEnabled &&
+                isStandaloneSeparatorLine(paragraphs[i]) &&
+                shouldCutAtSeparator(paragraphs, i, globalSkipEnabled, activeCustomMarkers)
+            ) {
+                decision = TailCutDecision(cutIndex = i)
                 break
             }
+            when (val action = resolveParagraphTailAction(paragraphs, i, globalSkipEnabled, activeCustomMarkers)) {
+                ParagraphTailAction.FullCut -> {
+                    decision = TailCutDecision(cutIndex = i)
+                    break
+                }
+                is ParagraphTailAction.PartialTrim -> {
+                    decision = TailCutDecision(i + 1, i, action.trimmedText, isPartialParagraphTrim = true)
+                    break
+                }
+                ParagraphTailAction.None -> Unit
+            }
         }
-        if (globalSkipEnabled && cutByMarkers in (scanStartIndex + 1) until total && isStandaloneSeparatorLine(paragraphs[cutByMarkers - 1])) {
-            cutByMarkers -= 1
+
+        if (!decision.isPartialParagraphTrim &&
+            globalSkipEnabled &&
+            decision.cutIndex in (scanStartIndex + 1) until total &&
+            isStandaloneSeparatorLine(paragraphs[decision.cutIndex - 1])
+        ) {
+            decision = TailCutDecision(cutIndex = decision.cutIndex - 1)
         }
         if (globalSkipEnabled && autoFormatEnabled && rawContent.isNotBlank()) {
             val rawAnchorCut = findRawSeparatorCutIndex(paragraphs, scanStartIndex, rawContent, activeCustomMarkers, textReplacementTransform)
-            if (rawAnchorCut != null && rawAnchorCut < cutByMarkers) cutByMarkers = rawAnchorCut
+            if (rawAnchorCut != null && rawAnchorCut < decision.cutIndex) decision = TailCutDecision(cutIndex = rawAnchorCut)
         }
-        return cutByMarkers
+        return decision
     }
 
     private fun findRawSeparatorCutIndex(
@@ -335,8 +250,7 @@ object TtsAuthorNoteSkipHelper {
         if (rawParagraphs.size <= 1) return null
         val rawScanStart = computeTailScanStartIndex(rawParagraphs.size)
         for (r in rawScanStart until rawParagraphs.size - 1) {
-            val rawLine = Normalizer.normalize(rawParagraphs[r], Normalizer.Form.NFC).trim()
-            if (!RAW_NOISE_SEPARATOR_REGEX.matches(rawLine)) continue
+            if (!TtsAuthorNotePatterns.isRawNoiseSeparatorLine(rawParagraphs[r])) continue
             val transformedPost = textReplacementTransform?.invoke(rawParagraphs[r + 1]) ?: rawParagraphs[r + 1]
             if (transformedPost.trim().length > MAX_INTERMEDIATE_PARAGRAPH_LENGTH || isDialogueParagraph(transformedPost)) continue
             val anchorKey = normalizeForAnchor(transformedPost)
@@ -346,7 +260,7 @@ object TtsAuthorNoteSkipHelper {
                 if (normalizeForAnchor(paragraphs[idx]).startsWith(prefixToMatch)) {
                     val hasValidSuffix =
                         (idx..minOf(idx + 1, paragraphs.lastIndex)).any { j ->
-                            isConfirmedAuthorNoteAt(paragraphs, j, true, activeCustomMarkers) &&
+                            resolveParagraphTailAction(paragraphs, j, true, activeCustomMarkers) is ParagraphTailAction.FullCut &&
                                 isValidTailSuffixFrom(paragraphs, j, activeCustomMarkers)
                         }
                     if (hasValidSuffix) return idx
@@ -355,6 +269,24 @@ object TtsAuthorNoteSkipHelper {
         }
         return null
     }
+
+    fun filterTtsParagraphs(
+        paragraphs: List<String>,
+        globalSkipEnabled: Boolean = true,
+        storyConfig: StoryTtsEndSkipConfig? = null,
+        rawContent: String = "",
+        autoFormatEnabled: Boolean = false,
+        textReplacementTransform: ((String) -> String)? = null,
+    ): List<String> =
+        filterChapterForTts(
+            paragraphs.joinToString("\n\n"),
+            paragraphs,
+            globalSkipEnabled,
+            storyConfig,
+            rawContent,
+            autoFormatEnabled,
+            textReplacementTransform,
+        ).ttsParagraphs
 
     fun filterChapterForTts(
         processedContent: String,
@@ -365,12 +297,81 @@ object TtsAuthorNoteSkipHelper {
         autoFormatEnabled: Boolean = false,
         textReplacementTransform: ((String) -> String)? = null,
     ): TtsFilteredChapterResult {
-        if (splitParagraphs.isEmpty()) return TtsFilteredChapterResult(processedContent, splitParagraphs, 0)
-        val filtered =
-            filterTtsParagraphs(splitParagraphs, globalSkipEnabled, storyConfig, rawContent, autoFormatEnabled, textReplacementTransform)
-        val skipped = (splitParagraphs.size - filtered.size).coerceAtLeast(0)
-        val ttsContent = if (skipped == 0) processedContent else filtered.joinToString("\n\n")
-        return TtsFilteredChapterResult(ttsContent, filtered, skipped)
+        val total = splitParagraphs.size
+        if (total <= 1) return TtsFilteredChapterResult(processedContent, splitParagraphs, 0)
+
+        val activeCustomMarkers = if (storyConfig?.enabled == true) sanitizeCustomMarkers(storyConfig.customMarkers) else persistentListOf()
+        val tailDecision =
+            findTailCutDecision(splitParagraphs, globalSkipEnabled, activeCustomMarkers, rawContent, autoFormatEnabled, textReplacementTransform)
+        val skipCount = if (storyConfig?.enabled == true) storyConfig.skipLastParagraphs.coerceIn(0, MAX_SKIP_LAST_PARAGRAPHS) else 0
+        val cutByFixedCount = if (skipCount > 0) (total - skipCount).coerceAtLeast(1) else total
+        val finalCutIndex = minOf(tailDecision.cutIndex, cutByFixedCount).coerceIn(1, total)
+
+        val mutableParagraphs = splitParagraphs.take(finalCutIndex).toMutableList()
+        val trimmedIndices = mutableSetOf<Int>()
+        var contentModified = finalCutIndex < total
+
+        val tailTrimIdx = tailDecision.trimmedParagraphIndex
+        val tailTrimText = tailDecision.trimmedParagraphText
+        if (tailDecision.isPartialParagraphTrim && tailTrimIdx != null && tailTrimText != null && tailTrimIdx in mutableParagraphs.indices) {
+            mutableParagraphs[tailTrimIdx] = tailTrimText
+            trimmedIndices.add(tailTrimIdx)
+            contentModified = true
+        }
+
+        val skippedInlineIndices = linkedSetOf<Int>()
+        if (globalSkipEnabled) {
+            for (i in mutableParagraphs.indices) {
+                val p = mutableParagraphs[i]
+                if (p.contains('\n')) {
+                    val lines = p.split('\n')
+                    if (lines.any { it.isNotBlank() && isSiteAttributionCreditParagraph(it, isTailWindow = false) }) {
+                        val keptLines = lines.filterNot { it.isBlank() || isSiteAttributionCreditParagraph(it, isTailWindow = false) }
+                        if (keptLines.none { TtsAuthorNotePatterns.normalizeForMatching(it).isNotEmpty() }) {
+                            skippedInlineIndices.add(i)
+                        } else {
+                            mutableParagraphs[i] = keptLines.joinToString("\n")
+                            trimmedIndices.add(i)
+                            contentModified = true
+                        }
+                    }
+                } else if (isSiteAttributionCreditParagraph(p, isTailWindow = false)) {
+                    skippedInlineIndices.add(i)
+                } else {
+                    val rawOffset = TtsAuthorNotePatterns.findInlineTrailingCutOffset(p, false, false, true, isTailWindow = false)
+                    if (rawOffset != null) {
+                        val prefix = p.substring(0, rawOffset).trimEnd()
+                        if (TtsAuthorNotePatterns.normalizeForMatching(prefix).isEmpty()) {
+                            skippedInlineIndices.add(i)
+                        } else {
+                            mutableParagraphs[i] = prefix
+                            trimmedIndices.add(i)
+                            contentModified = true
+                        }
+                    }
+                }
+            }
+        }
+
+        while (mutableParagraphs.size > 1 && mutableParagraphs.lastIndex in skippedInlineIndices) {
+            val lastIdx = mutableParagraphs.lastIndex
+            skippedInlineIndices.remove(lastIdx)
+            trimmedIndices.remove(lastIdx)
+            mutableParagraphs.removeAt(lastIdx)
+            contentModified = true
+        }
+        if (skippedInlineIndices.size >= mutableParagraphs.size) skippedInlineIndices.clear()
+
+        val tailDroppedCount = (total - mutableParagraphs.size).coerceAtLeast(0)
+        val effectiveTrimmedCount = trimmedIndices.count { it < mutableParagraphs.size && it !in skippedInlineIndices }
+        val totalSkippedCount = tailDroppedCount + skippedInlineIndices.size + effectiveTrimmedCount
+        val ttsContent =
+            if (!contentModified && skippedInlineIndices.isEmpty() && tailDroppedCount == 0) {
+                processedContent
+            } else {
+                mutableParagraphs.joinToString("\n\n")
+            }
+        return TtsFilteredChapterResult(ttsContent, mutableParagraphs, totalSkippedCount, skippedInlineIndices.toSet())
     }
 
     fun parseAllStoryConfigs(json: String?): Map<String, StoryTtsEndSkipConfig> {

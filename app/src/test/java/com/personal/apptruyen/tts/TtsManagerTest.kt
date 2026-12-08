@@ -133,4 +133,98 @@ class TtsManagerTest {
 
             manager.shutdown()
         }
+
+    @Test
+    fun `TC-13 pending skipped indices apply in order clear across unbound chapter switches and support 4-arg atomic update`() =
+        kotlinx.coroutines.test.runTest {
+            fun createMockService(): Pair<TtsService, TtsService.TtsBinder> {
+                val svc = io.mockk.mockk<TtsService>(relaxed = true)
+                val stateFlow = kotlinx.coroutines.flow.MutableStateFlow(TtsService.TtsState())
+                val skipFlow = kotlinx.coroutines.flow.MutableStateFlow(TtsService.ChapterSkipEvent.NONE)
+                io.mockk.every { svc.state } returns stateFlow
+                io.mockk.every { svc.skipEvent } returns skipFlow
+                val binder = io.mockk.mockk<TtsService.TtsBinder>()
+                io.mockk.every { binder.getService() } returns svc
+                return svc to binder
+            }
+
+            // (a) Unbound setContent(ch1) + setSkippedParagraphIndices({0}) + play() -> bind executes in order
+            val contextA = io.mockk.mockk<android.content.Context>(relaxed = true)
+            val connA = io.mockk.slot<android.content.ServiceConnection>()
+            io.mockk.every { contextA.bindService(any(), capture(connA), any<Int>()) } returns true
+            val managerA = TtsManager(contextA, this)
+            managerA.setContent("Ch1 text", "Ch1")
+            managerA.setSkippedParagraphIndices(setOf(0))
+            managerA.play()
+            val (svcA, binderA) = createMockService()
+            connA.captured.onServiceConnected(null, binderA)
+            io.mockk.verifyOrder {
+                svcA.setContent("Ch1 text", "Ch1")
+                svcA.setSkippedParagraphIndices(setOf(0))
+                svcA.play()
+            }
+
+            // (d) Bound 4-arg updateContentPreservingState delegates atomically to 4-arg service overload
+            managerA.updateContentPreservingState("Updated", "Ch1", 1, setOf(0))
+            io.mockk.verify(exactly = 1) {
+                svcA.updateContentPreservingState("Updated", "Ch1", 1, setOf(0))
+            }
+            managerA.shutdown()
+
+            // (b) Unbound chapter switch clears stale pendingSkippedParagraphIndices and pendingSeekParagraphIndex
+            val contextB = io.mockk.mockk<android.content.Context>(relaxed = true)
+            val connB = io.mockk.slot<android.content.ServiceConnection>()
+            io.mockk.every { contextB.bindService(any(), capture(connB), any<Int>()) } returns true
+            val managerB = TtsManager(contextB, this)
+            managerB.setContent("Ch1 text", "Ch1")
+            managerB.setSkippedParagraphIndices(setOf(0))
+            managerB.seekToParagraph(2)
+            managerB.setContent("Ch2 text", "Ch2")
+            managerB.play()
+            val (svcB, binderB) = createMockService()
+            connB.captured.onServiceConnected(null, binderB)
+            io.mockk.verifyOrder {
+                svcB.setContent("Ch2 text", "Ch2")
+                svcB.play()
+            }
+            io.mockk.verify(exactly = 0) { svcB.setSkippedParagraphIndices(any()) }
+            io.mockk.verify(exactly = 0) { svcB.seekToParagraph(any()) }
+            managerB.shutdown()
+
+            // (c) Unbound setContentForAutoAdvance followed by 4-arg updateContentPreservingState clears auto-advance slot
+            val contextC = io.mockk.mockk<android.content.Context>(relaxed = true)
+            val connC = io.mockk.slot<android.content.ServiceConnection>()
+            io.mockk.every { contextC.bindService(any(), capture(connC), any<Int>()) } returns true
+            val managerC = TtsManager(contextC, this)
+            managerC.setContentForAutoAdvance("Auto text", "Auto")
+            managerC.updateContentPreservingState("Reprocessed", "Ch1", 1, setOf(0))
+            val (svcC, binderC) = createMockService()
+            connC.captured.onServiceConnected(null, binderC)
+            io.mockk.verify(exactly = 0) { svcC.setContentForAutoAdvance(any(), any()) }
+            io.mockk.verifyOrder {
+                svcC.setContent("Reprocessed", "Ch1")
+                svcC.setSkippedParagraphIndices(setOf(0))
+                svcC.seekToParagraph(1)
+            }
+            managerC.shutdown()
+
+            // (e) shutdown() clears all pending queues so subsequent bind never replays stale Chapter 1 state
+            val contextE = io.mockk.mockk<android.content.Context>(relaxed = true)
+            val connE = io.mockk.slot<android.content.ServiceConnection>()
+            io.mockk.every { contextE.bindService(any(), capture(connE), any<Int>()) } returns true
+            val managerE = TtsManager(contextE, this)
+            managerE.setContent("Stale text", "Stale")
+            managerE.setSkippedParagraphIndices(setOf(0))
+            managerE.seekToParagraph(2)
+            managerE.play()
+            managerE.shutdown()
+            managerE.play()
+            val (svcE, binderE) = createMockService()
+            connE.captured.onServiceConnected(null, binderE)
+            io.mockk.verify(exactly = 0) { svcE.setContent(any(), any()) }
+            io.mockk.verify(exactly = 0) { svcE.setSkippedParagraphIndices(any()) }
+            io.mockk.verify(exactly = 0) { svcE.seekToParagraph(any()) }
+            io.mockk.verify(exactly = 1) { svcE.play() }
+            managerE.shutdown()
+        }
 }

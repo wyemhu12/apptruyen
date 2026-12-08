@@ -545,4 +545,33 @@ class SearchViewModelTest {
             assertEquals(2, viewModel.state.value.currentPage)
             coVerify(exactly = 1) { repository.getCompletedStories(page = 2, maleOnly = false) }
         }
+
+    @Test
+    fun `TC-03 initializeQueryIfNeeded is idempotent on Back re-entry and ignores blank query`() =
+        runTest {
+            coEvery { repository.searchStories("tu tien", false) } returns listOf(sampleStory)
+            coEvery { searchHistoryRepository.saveSearch(any()) } just Runs
+
+            viewModel = SearchViewModel(repository, searchHistoryRepository, authRepository)
+            advanceUntilIdle()
+
+            // Blank input must trigger zero searches
+            viewModel.initializeQueryIfNeeded("   ")
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.hasSearched)
+            coVerify(exactly = 0) { repository.searchStories(any(), any()) }
+
+            // First valid call triggers search once
+            viewModel.initializeQueryIfNeeded("tu tien")
+            advanceUntilIdle()
+            assertEquals("tu tien", viewModel.state.value.query)
+            assertEquals(1, viewModel.state.value.results.size)
+            assertTrue(viewModel.state.value.hasSearched)
+
+            // Re-entering SearchScreen via Back with the same initialQuery must be a no-op
+            viewModel.initializeQueryIfNeeded("tu tien")
+            advanceUntilIdle()
+            assertEquals(1, viewModel.state.value.results.size)
+            coVerify(exactly = 1) { repository.searchStories("tu tien", false) }
+        }
 }

@@ -665,4 +665,301 @@ class TtsAuthorNoteSkipHelperTest {
             TtsAuthorNoteSkipHelper.filterTtsParagraphs(chapter3NoPs, globalSkipEnabled = true),
         )
     }
+
+    @Test
+    fun `invisible zero-width fullwidth PS and star-wrapped author notes are cut from tail`() {
+        val variants =
+            listOf(
+                "\u200BPS. Quyển sách này cho điểm vấn đề......",
+                "\uFEFF\u3000(PS: Quyển sách này mỗi ngày đều là hai canh... )",
+                "ＰＳ．Cà chua sửa lại cho điểm hệ thống.",
+                "PS。Cầu phiếu đề cử!",
+                "PＳ. Mai bù canh.",
+                "★ PS: Hôm nay tác giả bận việc gia đình.",
+            )
+        variants.forEach { note ->
+            val chapter = sixStoryParagraphs + listOf(note)
+            val result =
+                TtsAuthorNoteSkipHelper.filterChapterForTts(
+                    processedContent = chapter.joinToString("\n\n"),
+                    splitParagraphs = chapter,
+                    globalSkipEnabled = true,
+                    storyConfig = null,
+                )
+            assertEquals(sixStoryParagraphs, result.ttsParagraphs, "Failed to cut variant: $note")
+            assertEquals(1, result.skippedParagraphCount, "Expected skippedCount=1 for: $note")
+        }
+    }
+
+    @Test
+    fun `TextFormatHelper p s spacing pipeline cuts lowercase and mixed-case ps notes end-to-end`() {
+        val rawSamples =
+            listOf(
+                sixStoryParagraphs.joinToString("\n\n") + "\n\np.s: Quyển sách này cho điểm vấn đề...",
+                sixStoryParagraphs.joinToString("\n\n") + "\n\nP.s. Mai hai canh.",
+            )
+        rawSamples.forEach { raw ->
+            val formatted = TextFormatHelper.formatChapter(raw)
+            val split = TtsManager.splitIntoParagraphs(formatted)
+            val result =
+                TtsAuthorNoteSkipHelper.filterChapterForTts(
+                    processedContent = formatted,
+                    splitParagraphs = split,
+                    globalSkipEnabled = true,
+                    storyConfig = null,
+                    rawContent = raw,
+                    autoFormatEnabled = true,
+                )
+            assertEquals(1, result.skippedParagraphCount, "Failed end-to-end pipeline for: $raw")
+            assertFalse(result.ttsContent.contains("p. s", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun `single-newline merged tail paragraph preserves story line strips note and does not roll back separator`() {
+        val chapterA =
+            sixStoryParagraphs +
+                listOf(
+                    "---",
+                    "Hắn quát: \"Đồ khốn!\"\nPS. Quyển sách này cho điểm vấn đề......",
+                )
+        val processedA = chapterA.joinToString("\n\n")
+        val resultA =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = processedA,
+                splitParagraphs = chapterA,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(sixStoryParagraphs + listOf("---", "Hắn quát: \"Đồ khốn!\""), resultA.ttsParagraphs)
+        assertEquals(1, resultA.skippedParagraphCount)
+        assertTrue(resultA.ttsContent != processedA)
+        assertFalse(resultA.ttsContent.contains("PS."))
+
+        val chapterB = sixStoryParagraphs + listOf("Hắn đóng cửa.\nTruyện được nhúng bởi Wikidich.")
+        val processedB = chapterB.joinToString("\n\n")
+        val resultB =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = processedB,
+                splitParagraphs = chapterB,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(sixStoryParagraphs + listOf("Hắn đóng cửa."), resultB.ttsParagraphs)
+        assertEquals(1, resultB.skippedParagraphCount)
+        assertTrue(resultB.ttsContent != processedB)
+    }
+
+    @Test
+    fun `inline trailing PS chapter-end and credit trimmed accurately on NFD ZWSP and apostrophe`() {
+        // (a) Inline (PS: ...) after story sentence
+        val chapterA =
+            sixStoryParagraphs +
+                listOf("Hắn rớt xuống... (PS: Quyển sách này mỗi ngày đều là hai canh, đừng nói ta là canh một đảng... )")
+        val resultA =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = chapterA.joinToString("\n\n"),
+                splitParagraphs = chapterA,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(sixStoryParagraphs + listOf("Hắn rớt xuống..."), resultA.ttsParagraphs)
+        assertEquals(1, resultA.skippedParagraphCount)
+        assertFalse(resultA.ttsContent.contains("(PS:"))
+
+        // (b) NFD-decomposed Vietnamese + leading ZWSP + apostrophe word Kha'Zix
+        val nfdStoryPrefix = "\u200B" + Normalizer.normalize("Kha'Zix nhẹ nhàng tiến lên phía trước...", Normalizer.Form.NFD)
+        val chapterB = sixStoryParagraphs + listOf("$nfdStoryPrefix  (PS: Mai hai canh)")
+        val resultB =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = chapterB.joinToString("\n\n"),
+                splitParagraphs = chapterB,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(nfdStoryPrefix, resultB.ttsParagraphs.last())
+        assertEquals(1, resultB.skippedParagraphCount)
+
+        // (c) Inline site attribution credit after story sentence
+        val chapterC = sixStoryParagraphs + listOf("Hắn bước vào trận. Truyện được dịch bởi Nhóm ABC.")
+        val resultC =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = chapterC.joinToString("\n\n"),
+                splitParagraphs = chapterC,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(sixStoryParagraphs + listOf("Hắn bước vào trận."), resultC.ttsParagraphs)
+        assertEquals(1, resultC.skippedParagraphCount)
+    }
+
+    @Test
+    fun `Screenshot 2 VietPhrase Group D idioms without PS prefix are cut and trailing site credit keeps Group C valid`() {
+        // (a) Screenshot 2 text without "(PS:" prefix
+        val screenshot2NoPs =
+            "Quyển sách này mỗi ngày đều là hai canh, đừng nói ta là canh một đảng, thời gian đổi mới là " +
+                "mười hai giờ rưỡi trưa cùng buổi tối bảy giờ. Sách mới kỳ đổi mới có thể sẽ chậm một chút, " +
+                "dạng này có thể tại bảng truyện mới chờ lâu sẽ, lên khung lại tăng thêm, mặt khác sách mới cái gì đều cầu a..."
+        val chapterA = sixStoryParagraphs + listOf(screenshot2NoPs)
+        assertEquals(sixStoryParagraphs, TtsAuthorNoteSkipHelper.filterTtsParagraphs(chapterA, globalSkipEnabled = true))
+
+        // (b) Group C thank-you note followed by trailing Group A3 site credit -> both cut cleanly
+        val chapterB =
+            sixStoryParagraphs +
+                listOf(
+                    "Cảm ơn các đạo hữu đã tặng nguyệt phiếu ủng hộ truyện!",
+                    "Truyện được nhúng bởi Wikidich.",
+                )
+        val resultB =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = chapterB.joinToString("\n\n"),
+                splitParagraphs = chapterB,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(sixStoryParagraphs, resultB.ttsParagraphs)
+        assertEquals(2, resultB.skippedParagraphCount)
+    }
+
+    @Test
+    fun `site embed translation and attribution credits at chapter tail are truncated`() {
+        val tailCredits =
+            listOf(
+                "Truyện được nhúng bởi wikicv.org",
+                "Truyện được dịch bởi Nhóm Dịch Mùa Thu.",
+                "Truyện được convert bởi Lão Hạc.",
+                "Truyện được biên tập bởi Team A.",
+                "Truyện được edit bởi Tiểu Bạch.",
+                "Truyện được đăng tải tại sstruyen.pics",
+                "Truyện được cập nhật tại wikicv.org",
+                "Truyện được tổng hợp bởi ABC.",
+                "Truyện được sưu tầm bởi ABC.",
+                "Truyện được chia sẻ bởi ABC.",
+                "Truyện được thực hiện bởi Nhóm Dịch XYZ.",
+                "[Truyện được dịch bởi ABC]",
+                "Bản dịch thuộc về nhóm XYZ.",
+            )
+        tailCredits.forEach { credit ->
+            val chapter = sixStoryParagraphs + listOf(credit)
+            val filtered = TtsAuthorNoteSkipHelper.filterTtsParagraphs(chapter, globalSkipEnabled = true)
+            assertEquals(sixStoryParagraphs, filtered, "Failed to cut tail credit: $credit")
+        }
+    }
+
+    @Test
+    fun `body and header site credits use skippedInlineIndices without index shift or double-newline synthesis`() {
+        // (a) Header index 0 + middle index 3 credits preserve 8-paragraph 1:1 alignment
+        val eightParagraphs =
+            listOf(
+                "Truyện được nhúng bởi ABC.",
+                sixStoryParagraphs[0],
+                sixStoryParagraphs[1],
+                "Truyện được dịch bởi XYZ.",
+                sixStoryParagraphs[2],
+                sixStoryParagraphs[3],
+                sixStoryParagraphs[4],
+                sixStoryParagraphs[5],
+            )
+        val resultA =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = eightParagraphs.joinToString("\n\n"),
+                splitParagraphs = eightParagraphs,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(8, resultA.ttsParagraphs.size)
+        assertEquals(setOf(0, 3), resultA.skippedInlineIndices)
+        assertEquals(2, resultA.skippedParagraphCount)
+        assertEquals(8, TtsManager.splitIntoParagraphs(resultA.ttsContent).size)
+
+        // (b) Multi-line all-credit body paragraph keeps non-blank placeholder + skippedInlineIndices;
+        //     mixed multi-line paragraph strips only credit lines without synthesizing \n\n
+        val bodyMultiLine =
+            listOf(
+                "Truyện được nhúng bởi A.\nTruyện được dịch bởi B.",
+                sixStoryParagraphs[0],
+                "Truyện được nhúng bởi A.\nHắn mở cửa.\nTruyện được dịch bởi B.",
+                sixStoryParagraphs[1],
+                sixStoryParagraphs[2],
+                sixStoryParagraphs[3],
+            )
+        val resultB =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = bodyMultiLine.joinToString("\n\n"),
+                splitParagraphs = bodyMultiLine,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(bodyMultiLine.size, resultB.ttsParagraphs.size)
+        assertEquals(setOf(0), resultB.skippedInlineIndices)
+        assertTrue(resultB.ttsParagraphs[0].isNotBlank())
+        assertEquals("Hắn mở cửa.", resultB.ttsParagraphs[2])
+        assertEquals(2, resultB.skippedParagraphCount)
+        assertEquals(bodyMultiLine.size, TtsManager.splitIntoParagraphs(resultB.ttsContent).size)
+
+        // (c) Chapter containing only credits preserves at least 1 speakable paragraph
+        val creditsOnly =
+            listOf(
+                "Truyện được nhúng bởi A.",
+                "Truyện được dịch bởi B.",
+                "Bản dịch thuộc về nhóm C.",
+            )
+        val resultC =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = creditsOnly.joinToString("\n\n"),
+                splitParagraphs = creditsOnly,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertTrue(resultC.ttsParagraphs.size - resultC.skippedInlineIndices.size >= 1)
+    }
+
+    @Test
+    fun `zero false positives on dialogue gaming PS5 xianxia canh tang them and narrative prose`() {
+        val safeParagraphs =
+            listOf(
+                "\"Truyện được dịch bởi sư phụ ta.\"",
+                "Hắn nhớ lại thời kỳ đổi mới của thành phố.",
+                "Thợ mộc dựng lên khung gỗ mới.",
+                "Hắn nói: \"PS là tên gọi tắt.\"",
+                "Hắn mua một chiếc máy (PS5 mới ra) cho em trai.",
+                "Đến canh hai, quân địch bất ngờ tăng thêm viện binh.",
+                "Đêm đã vào canh ba, gió lạnh càng tăng thêm vẻ thê lương.",
+                "Mỗi ngày đến canh ba, hắn đều ra sau núi tu luyện.",
+                "Truyện được sưu tầm từ dân gian kể rằng có một vị tiên nhân.",
+                "Truyện được dịch bởi một học giả đời Đường, lưu truyền qua nhiều thế hệ. Về sau bản thảo bị thất lạc.",
+                "Hắn cầm bản dịch cũ trong tay.",
+            )
+
+        // Test each sentence both in body and at chapter tail
+        safeParagraphs.forEach { sentence ->
+            val chapter = sixStoryParagraphs + listOf(sentence)
+            val processed = chapter.joinToString("\n\n")
+            val result =
+                TtsAuthorNoteSkipHelper.filterChapterForTts(
+                    processedContent = processed,
+                    splitParagraphs = chapter,
+                    globalSkipEnabled = true,
+                    storyConfig = null,
+                )
+            assertEquals(chapter, result.ttsParagraphs, "False positive at tail for: $sentence")
+            assertTrue(result.skippedInlineIndices.isEmpty(), "False inline skip for: $sentence")
+            assertEquals(0, result.skippedParagraphCount, "Expected skippedCount=0 for: $sentence")
+            assertSame(processed, result.ttsContent, "Expected unmodified reference for: $sentence")
+        }
+
+        // Also verify all of them together in one body+tail chapter
+        val combinedProcessed = safeParagraphs.joinToString("\n\n")
+        val combinedResult =
+            TtsAuthorNoteSkipHelper.filterChapterForTts(
+                processedContent = combinedProcessed,
+                splitParagraphs = safeParagraphs,
+                globalSkipEnabled = true,
+                storyConfig = null,
+            )
+        assertEquals(safeParagraphs, combinedResult.ttsParagraphs)
+        assertTrue(combinedResult.skippedInlineIndices.isEmpty())
+        assertEquals(0, combinedResult.skippedParagraphCount)
+        assertSame(combinedProcessed, combinedResult.ttsContent)
+    }
 }

@@ -143,5 +143,39 @@ class TtsPlaybackStateMachine(
             currentParagraphIndex: Int,
             isPlaying: Boolean,
         ): Boolean = isPlaying && utteranceId == "paragraph_$currentParagraphIndex"
+
+        /**
+         * Returns the smallest index `>= fromIndex` in `0 until totalParagraphs` not in [skippedIndices],
+         * or `null` if no speakable paragraph remains from [fromIndex] onward.
+         */
+        fun findNextSpeakableIndex(
+            fromIndex: Int,
+            totalParagraphs: Int,
+            skippedIndices: Set<Int>,
+        ): Int? {
+            if (totalParagraphs <= 0) return null
+            var idx = fromIndex.coerceAtLeast(0)
+            while (idx < totalParagraphs) {
+                if (idx !in skippedIndices) return idx
+                idx++
+            }
+            return null
+        }
+
+        /**
+         * Returns the largest index `<= fromIndex` (`>= 0`) not in [skippedIndices],
+         * or `null` if no speakable paragraph exists at or before [fromIndex].
+         */
+        fun findPrevSpeakableIndex(
+            fromIndex: Int,
+            skippedIndices: Set<Int>,
+        ): Int? {
+            var idx = fromIndex
+            while (idx >= 0) {
+                if (idx !in skippedIndices) return idx
+                idx--
+            }
+            return null
+        }
     }
 }

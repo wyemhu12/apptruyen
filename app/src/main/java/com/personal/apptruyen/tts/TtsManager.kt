@@ -50,6 +50,7 @@ class TtsManager
         private var pendingSpeed: Float? = null
         private var pendingPitch: Float? = null
         private var pendingVoice: String? = null
+        private var pendingSkippedParagraphIndices: Set<Int>? = null
         private var pendingSeekParagraphIndex: Int? = null
         private var pendingPlay = false
         private var pendingSeekAndPlayIndex: Int? = null
@@ -119,6 +120,10 @@ class TtsManager
                         svc.setContentPaused(text, title)
                         pendingPausedContent = null
                     }
+                    pendingSkippedParagraphIndices?.let { indices ->
+                        svc.setSkippedParagraphIndices(indices)
+                        pendingSkippedParagraphIndices = null
+                    }
                     pendingSeekParagraphIndex?.let { idx ->
                         svc.seekToParagraph(idx)
                         pendingSeekParagraphIndex = null
@@ -154,6 +159,15 @@ class TtsManager
             context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         }
 
+        fun setSkippedParagraphIndices(indices: Set<Int>) {
+            val svc = service
+            if (isBound && svc != null) {
+                svc.setSkippedParagraphIndices(indices)
+            } else {
+                pendingSkippedParagraphIndices = indices
+            }
+        }
+
         fun setContent(
             text: String,
             chapterTitle: String = "",
@@ -163,6 +177,9 @@ class TtsManager
             } else {
                 pendingAutoAdvanceContent = null
                 pendingPausedContent = null
+                pendingSkippedParagraphIndices = null
+                pendingSeekParagraphIndex = null
+                pendingSeekAndPlayIndex = null
                 pendingContent = text to chapterTitle
             }
         }
@@ -176,6 +193,9 @@ class TtsManager
             } else {
                 pendingContent = null
                 pendingPausedContent = null
+                pendingSkippedParagraphIndices = null
+                pendingSeekParagraphIndex = null
+                pendingSeekAndPlayIndex = null
                 pendingAutoAdvanceContent = text to chapterTitle
                 ensureServiceStartedAndBound()
             }
@@ -190,6 +210,9 @@ class TtsManager
             } else {
                 pendingContent = null
                 pendingAutoAdvanceContent = null
+                pendingSkippedParagraphIndices = null
+                pendingSeekParagraphIndex = null
+                pendingSeekAndPlayIndex = null
                 pendingPausedContent = text to chapterTitle
             }
         }
@@ -199,11 +222,35 @@ class TtsManager
             chapterTitle: String = "",
             targetIndex: Int,
         ) {
-            if (isBound && service != null) {
-                service?.updateContentPreservingState(text, chapterTitle, targetIndex)
+            val svc = service
+            if (isBound && svc != null) {
+                svc.updateContentPreservingState(text, chapterTitle, targetIndex)
             } else {
+                pendingAutoAdvanceContent = null
+                pendingPausedContent = null
+                pendingSeekAndPlayIndex = null
+                pendingSkippedParagraphIndices = null
                 pendingContent = text to chapterTitle
                 pendingSeekParagraphIndex = targetIndex
+            }
+        }
+
+        fun updateContentPreservingState(
+            text: String,
+            chapterTitle: String = "",
+            targetIndex: Int,
+            skippedIndices: Set<Int>,
+        ) {
+            val svc = service
+            if (isBound && svc != null) {
+                svc.updateContentPreservingState(text, chapterTitle, targetIndex, skippedIndices)
+            } else {
+                pendingAutoAdvanceContent = null
+                pendingPausedContent = null
+                pendingSeekAndPlayIndex = null
+                pendingContent = text to chapterTitle
+                pendingSeekParagraphIndex = targetIndex
+                pendingSkippedParagraphIndices = skippedIndices.takeIf { it.isNotEmpty() }
             }
         }
 
@@ -311,6 +358,11 @@ class TtsManager
         fun shutdown() {
             stateCollectJob?.cancel()
             skipEventCollectJob?.cancel()
+            pendingContent = null
+            pendingAutoAdvanceContent = null
+            pendingPausedContent = null
+            pendingSkippedParagraphIndices = null
+            pendingSeekParagraphIndex = null
             pendingPlay = false
             pendingSeekAndPlayIndex = null
             service?.stop()

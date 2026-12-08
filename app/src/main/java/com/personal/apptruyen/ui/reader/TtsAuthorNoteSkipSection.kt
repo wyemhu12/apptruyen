@@ -57,7 +57,7 @@ internal fun TtsAuthorNoteSkipToggleRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Bỏ qua lời tác giả cuối chương (TTS)", style = MaterialTheme.typography.labelLarge)
                 Text(
-                    "Tự động bỏ phần PS, cảm ơn, cầu phiếu cuối chương khi nghe",
+                    "Tự động bỏ phần PS, cảm ơn, cầu phiếu và chữ ký nhúng/dịch khi nghe",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -73,7 +73,7 @@ internal fun TtsAuthorNoteSkipToggleRow(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
             ) {
                 Text(
-                    text = "Đã tự động cắt $skippedParagraphCount đoạn cuối chương này cho TTS",
+                    text = "Đã tự động bỏ qua $skippedParagraphCount đoạn lời tác giả / chữ ký nguồn cho TTS",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

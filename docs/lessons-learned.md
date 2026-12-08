@@ -180,6 +180,23 @@
   2. Đổi điều kiện kiểm tra ở 1 chạm tai nghe và AudioFocus loss sang `stateMachine.isActiveOrBuffering`.
 - **Quy tắc phòng ngừa**: Mọi cơ chế chặn race condition bất đồng bộ phải gắn chặt với trạng thái nguồn cụ thể (`PausedDuringAutoAdvance`) và được kiểm chứng trên đúng chuỗi lời gọi thực tế từ ViewModel tới Service.
 
+### 2026-12-08: Lọt lời tác giả TTS do ký tự ẩn/fullwidth, `TextFormatHelper` `p. s:`, ghép dòng đơn và thiếu lọc chữ ký nhúng/dịch
+
+- **Triệu chứng**:
+  1. Dù đã bật `"Bỏ qua lời tác giả cuối chương"` trên v3.1.0, một số ít chương vẫn bị TTS đọc thành tiếng các đoạn `PS.` / `(PS: ...)` (ví dụ đoạn than phiền cho điểm Cà chua hoặc lịch cập nhật hai canh / sách mới kỳ) khi chúng chứa ký tự ẩn (`\u200B`, `\uFEFF`), ký tự fullwidth (`ＰＳ．。`), viết thường `p.s:` bị `TextFormatHelper` tách thành `p. s:`, bị ghép bằng `\n` đơn hoặc nối trực tiếp sau câu truyện do `<br>` bị làm phẳng trên Wikidich.
+  2. Các dòng chữ ký nguồn như `"Truyện được nhúng bởi..."`, `"Truyện được dịch bởi..."` ở đầu, giữa hoặc cuối chương vẫn bị TTS đọc thành tiếng; nếu xóa thẳng các đoạn đầu/giữa chương khỏi `ttsParagraphs` sẽ làm lệch chỉ mục highlight `currentParagraph` trên `ReaderScreen`.
+- **Nguyên nhân gốc**:
+  1. `normalizeForMatching` chỉ chạy `Normalizer.Form.NFC` nên không bỏ được ký tự ẩn/fullwidth; `EXPLICIT_SHORT_PREFIX_REGEX` không khớp khoảng trắng chèn giữa `p.` và `s` từ `TextFormatHelper`; vòng quét đuôi chương chỉ kiểm tra toàn đoạn mà chưa tách nhánh cắt từng dòng `\n` hoặc cắt hậu tố inline có ánh xạ cụm Unicode về vị trí UTF-16 gốc, đồng thời `matchesGroupCOrD` chạy trước nhánh cắt một phần sẽ nuốt luôn dòng truyện đi trước nếu không ưu tiên cắt một phần.
+  2. Chưa có cơ chế bỏ qua theo chỉ mục (`skippedInlineIndices`) ở `TtsService`/`TtsManager` để giữ nguyên kích thước `ttsParagraphs` cho chữ ký đầu/giữa chương, và `updateContentPreservingState` 3 tham số trước đó gọi `speakCurrent()` trước khi áp dụng tập chỉ mục bỏ qua.
+- **Cách sửa**:
+  1. Tạo `TtsAuthorNotePatterns.kt` chuẩn hóa theo cụm (`buildIndexedNormalizedText` ánh xạ 1:1 về UTF-16 gốc, bảo vệ dấu nháy đơn trong tên riêng như `Kha'Zix`), bổ sung Nhóm D VietPhrase an toàn (không thêm `"tăng thêm"` trần vào `CANH_CTX`) và Nhóm A3 hai tầng (giới hạn `<= 200` ký tự, chặn đa câu & văn xuôi kể chuyện).
+  2. Refactor `TtsAuthorNoteSkipHelper.kt` (`MAX_TAIL_PARAGRAPHS = 15`) dùng `resolveParagraphTailAction` ưu tiên cắt một phần `\n`/inline trước Group C/D (chặn cuộn ngược đường kẻ `---` khi cắt một phần), giữ placeholder không rỗng + `skippedInlineIndices` cho chữ ký thân chương và gập đuôi liền kề để đoạn cuối luôn đọc được.
+  3. Bổ sung `findNextSpeakableIndex`/`findPrevSpeakableIndex` trong `TtsPlaybackStateMachine`, overload 4 tham số nguyên tử `updateContentPreservingState(..., skippedIndices)` + `finishChapterForAutoAdvance()` trong `TtsService`/`TtsManager` (dọn sạch `pending*` khi chuyển chương chưa bind/`shutdown()`), và đồng bộ `effectiveSkippedCount` trong `ReaderViewModel`.
+- **Quy tắc phòng ngừa**:
+  1. Khi cắt hậu tố inline trên văn bản tiếng Việt đã chuẩn hóa (NFC/bỏ ký tự ẩn), bắt buộc phải dùng bảng ánh xạ cụm ký tự (`normToRawStart: IntArray`) thay vì dùng chỉ số chuỗi đã chuẩn hóa để cắt trực tiếp chuỗi gốc; và luôn kiểm tra cắt một phần (`\n` / inline) trước khi quy chụp cả đoạn là lời tác giả Group C/D.
+  2. Mọi cơ chế bỏ qua đoạn văn ở đầu/giữa chương cho TTS phải giữ nguyên số lượng đoạn không rỗng trong `ttsParagraphs` và bỏ qua bằng `skippedParagraphIndices` trong `TtsService` để không bao giờ phá vỡ ánh xạ 1:1 với `ReaderScreen`.
+  3. Mọi cập nhật nội dung khi TTS đang phát phải truyền tập chỉ mục bỏ qua nguyên tử trong cùng hàm `updateContentPreservingState(..., skippedIndices)` trước khi gọi `speakCurrent()`.
+
 ## Compose / UI
 
 ### 2026-10-15: Regex ngắt dòng trước dấu gạch nối trong `TextFormatHelper` làm đứt từ ghép và tên riêng (`Spider-Man` → `Spider\n-Man`)
@@ -268,6 +285,20 @@
 - **Quy tắc phòng ngừa**:
   1. Mọi thao tác chọn danh sách chương chưa tải để đưa vào `DownloadService` (`downloadChapters`, `downloadAll`, `downloadRange`) bắt buộc phải `.sortedBy { it.chapterNumber }` trước khi `.take(count)`.
   2. Khi mở rộng hàm interface (`StorySource.search`) được test bằng MockK không relaxed, luôn giữ nguyên lời gọi hàm ít tham số cho các nhánh mặc định hoặc định tuyến rõ ràng để tránh lỗi `MockKException: no answer found` trên các unit test hiện hữu.
+
+### 2026-12-08: Per-item `AnimatedVisibility(visible = false)` + `animatedKeys` không lưu trạng thái gây nhảy cuộn ngược khi Back trên `LazyVerticalGrid` / `LazyColumn`
+
+- **Triệu chứng**: Khi lướt sâu xuống danh sách trên `SearchScreen` hoặc `ExploreScreen`, bấm vào một truyện (`StoryDetailScreen`) rồi bấm Back quay lại, danh sách lập tức nhảy ngược lên trên một đoạn dài (đồng thời có thể kích hoạt nhầm `loadMore()` hoặc chạy lại `search()` nếu có `initialQuery`).
+- **Nguyên nhân gốc**:
+  1. Các màn hình danh sách (`ExploreScreen`, `SearchScreen`, `HomeScreen`, `DownloadsScreen`) bọc từng item bằng `AnimatedVisibility(visible = visible)` với `val animatedKeys = remember { mutableSetOf<String>() }` (không dùng `rememberSaveable`). Khi quay lại từ `StoryDetailScreen`, `animatedKeys` bị đặt lại rỗng nên ở Frame 1 toàn bộ item có `visible = false` và chiều cao đo bằng `0 px`.
+  2. `LazyGridMeasure` / `LazyListMeasure` thấy viewport trống ở Frame 1 nên thực hiện backward-fill lấp ngược các item phía trên vào khung nhìn, ghi đè vĩnh viễn `firstVisibleItemIndex` của `LazyGridState`/`LazyListState` đã lưu bởi `rememberSaveable` về một chỉ số nhỏ hơn rất nhiều.
+  3. Ngoài ra, công thức `lastVisibleItem >= totalItems - 4` không kiểm tra `totalItemsCount <= 0` nên kích hoạt nhầm `loadMore()` ở Frame 0 (`0 >= 0 - 4`), còn `LaunchedEffect(initialQuery)` trên `SearchScreen` chạy lại `search()` mỗi khi Composable vào lại cây Composition.
+- **Cách sửa**:
+  1. Tạo `ui/components/LazyScrollHelpers.kt` gồm `shouldTriggerLoadMore(...)` (chặn `totalItemsCount <= 0 || lastVisibleItemIndex == null`), `BoundedAnimatedKeyStore` (LRU tối đa 120 key kèm `Saver` cho `rememberSaveable`), và `FadeInListItem` chỉ dùng `Modifier.graphicsLayer { alpha }` (luôn giữ 100% chiều cao đo ngay từ Frame 1).
+  2. Thay thế toàn bộ per-item `AnimatedVisibility` trên `ExploreScreen`, `SearchScreen`, `HomeScreen`, `DownloadsScreen` bằng `FadeInListItem` + `rememberBoundedAnimatedKeys()`, gắn `contentType` + `key`, nâng `LazyListState` trên `HomeScreen`/`DownloadsScreen`, và thêm `SearchViewModel.initializeQueryIfNeeded(initialQuery)` bất biến + `TextFieldValue(state.query.ifEmpty { initialQuery })`.
+- **Quy tắc phòng ngừa**:
+  1. Tuyệt đối KHÔNG bọc item bên trong `LazyColumn` / `LazyVerticalGrid` bằng `AnimatedVisibility(visible = false)` khởi tạo từ state `remember` không lưu qua Back navigation; nếu cần hiệu ứng fade-in, phải dùng `FadeInListItem` (`graphicsLayer { alpha }` bảo toàn chiều cao đo) kèm `rememberBoundedAnimatedKeys()`.
+  2. Mọi điều kiện phân trang vô tận trong `derivedStateOf` bắt buộc phải gọi `shouldTriggerLoadMore(...)` để chặn Frame-0 unmeasured (`totalItemsCount <= 0 || lastVisibleItemIndex == null`).
 
 ## Coroutines / Lifecycle
 

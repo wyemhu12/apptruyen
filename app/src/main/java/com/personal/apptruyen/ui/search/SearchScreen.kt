@@ -38,8 +38,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.apptruyen.data.local.SourceIds
 import com.personal.apptruyen.data.model.Genre
+import com.personal.apptruyen.ui.components.FadeInListItem
 import com.personal.apptruyen.ui.components.ShimmerStoryCard
 import com.personal.apptruyen.ui.components.StoryCardPremium
+import com.personal.apptruyen.ui.components.rememberBoundedAnimatedKeys
+import com.personal.apptruyen.ui.components.shouldTriggerLoadMore
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -57,9 +60,10 @@ fun SearchScreen(
     val genres by viewModel.genres.collectAsStateWithLifecycle()
     var showFilterSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val animatedKeys = rememberBoundedAnimatedKeys()
 
     // TextFieldValue giữ IME composition state cho tiếng Việt (telex/vni)
-    var textFieldValue by remember { mutableStateOf(TextFieldValue(initialQuery)) }
+    var textFieldValue by remember { mutableStateOf(TextFieldValue(state.query.ifEmpty { initialQuery })) }
     // Sync từ ViewModel → local (khi clear, history click)
     LaunchedEffect(state.query) {
         if (state.query != textFieldValue.text) {
@@ -68,25 +72,25 @@ fun SearchScreen(
     }
 
     LaunchedEffect(initialQuery) {
-        if (initialQuery.isNotBlank()) {
-            viewModel.onQueryChange(initialQuery)
-            viewModel.search()
-        }
+        viewModel.initializeQueryIfNeeded(initialQuery)
     }
 
-    // Infinity scroll for filter results
+    // Infinity scroll for filter/search results (safe on Frame 0 before first measure)
     val shouldLoadMore by remember {
         derivedStateOf {
             val lastVisibleItem =
                 listState.layoutInfo.visibleItemsInfo
                     .lastOrNull()
-                    ?.index ?: 0
+                    ?.index
             val totalItems = listState.layoutInfo.totalItemsCount
-            lastVisibleItem >= totalItems - 3 &&
-                !state.isLoading &&
-                !state.isLoadingMore &&
-                state.canLoadMore &&
-                (state.isFilterActive || state.hasSearched)
+            shouldTriggerLoadMore(
+                lastVisibleItemIndex = lastVisibleItem,
+                totalItemsCount = totalItems,
+                prefetchDistance = 3,
+                isLoading = state.isLoading,
+                isLoadingMore = state.isLoadingMore,
+                canLoadMore = state.canLoadMore && (state.isFilterActive || state.hasSearched),
+            )
         }
     }
 
@@ -524,29 +528,22 @@ fun SearchScreen(
                     }
                 }
                 state.results.isNotEmpty() -> {
-                    val animatedKeys = remember { mutableSetOf<String>() }
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        itemsIndexed(state.results, key = { _, it -> "${it.sourceId}:${it.id}" }) { index, story ->
+                        itemsIndexed(
+                            items = state.results,
+                            key = { _, it -> "${it.sourceId}:${it.id}" },
+                            contentType = { _, _ -> "story_list_card" },
+                        ) { index, story ->
                             val storyKey = "${story.sourceId}:${story.id}"
-                            val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
-                            var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
-                            LaunchedEffect(storyKey) {
-                                animatedKeys.add(storyKey)
-                                visible = true
-                            }
-
-                            AnimatedVisibility(
-                                visible = visible,
-                                enter =
-                                    fadeIn(tween(250, delayMillis = (index % 10) * 40)) +
-                                        slideInVertically(
-                                            initialOffsetY = { 50 },
-                                            animationSpec = tween(300, delayMillis = (index % 10) * 40),
-                                        ),
+                            FadeInListItem(
+                                itemKey = storyKey,
+                                animatedKeys = animatedKeys,
+                                durationMillis = 220,
+                                delayMillis = (index % 8) * 30,
                             ) {
                                 StoryCardPremium(
                                     story = story,
@@ -557,7 +554,7 @@ fun SearchScreen(
 
                         // Loading more indicator
                         if (state.isLoadingMore) {
-                            item {
+                            item(key = "loading_more", contentType = "loading_more") {
                                 Box(
                                     modifier =
                                         Modifier

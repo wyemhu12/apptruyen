@@ -1267,4 +1267,93 @@ class ReaderViewModelTest {
             verify(exactly = 0) { ttsManager.setContent(any(), any()) }
             verify(exactly = 1) { ttsManager.seekAndPlay(3) }
         }
+
+    @Test
+    fun `TC-14 inline and tail credit skipping wires initial load seek and atomic active-TTS toggle OFF to ON`() =
+        runTest {
+            val prefsFlow = MutableStateFlow<Preferences>(emptyPreferences())
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            val ttsStateFlow = MutableStateFlow(TtsService.TtsState())
+            every { ttsManager.state } returns ttsStateFlow
+
+            val paragraphs =
+                listOf(
+                    "Truyện được nhúng bởi Wikidich.",
+                    "Đoạn 1: Hàn Lập bước vào mật thất.",
+                    "Đoạn 2: Hắn vận công hấp thu linh khí.",
+                    "Đoạn 3: Ánh sáng xanh dịu nhẹ tỏa ra.",
+                    "Đoạn 4: Một đạo kiếm khí bay vút lên trời.",
+                    "PS. Quyển sách này cho điểm vấn đề...",
+                )
+            val fullText = paragraphs.joinToString("\n\n")
+            val filteredText = paragraphs.dropLast(1).joinToString("\n\n")
+
+            coEvery {
+                repository.getChapterContent("test-story", 1, any())
+            } returns ChapterContentResult(content = fullText, title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            // (a) Visual paragraphs keep all 6, inline index 0 skipped, tail index 5 dropped -> count == 2
+            assertEquals(6, viewModel.state.value.paragraphs.size)
+            assertEquals(2, viewModel.state.value.ttsSkippedParagraphCount)
+            verifyOrder {
+                ttsManager.setContent(filteredText, "Chương 1")
+                ttsManager.setSkippedParagraphIndices(setOf(0))
+            }
+
+            clearMocks(ttsManager, answers = false)
+            every { ttsManager.state } returns ttsStateFlow
+
+            // (b) Long-press normal index 2 preserves count == 2 and does not reload full content
+            viewModel.ttsSeekAndPlay(2)
+            advanceUntilIdle()
+            assertEquals(2, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(exactly = 0) { ttsManager.setContent(any(), any()) }
+            verify(exactly = 1) { ttsManager.seekAndPlay(2) }
+
+            // Long-press inline-skipped index 0 decrements count to 1 without reloading full content or wiping tail cut
+            viewModel.ttsSeekAndPlay(0)
+            advanceUntilIdle()
+            assertEquals(1, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(exactly = 0) { ttsManager.setContent(any(), any()) }
+            verify(exactly = 1) { ttsManager.seekAndPlay(0) }
+
+            // (c) Simulate TTS actively playing index 0 and toggle skip OFF -> ON
+            ttsStateFlow.value =
+                TtsService.TtsState(
+                    isPlaying = true,
+                    isPaused = false,
+                    currentParagraph = 0,
+                    totalParagraphs = 5,
+                )
+            advanceUntilIdle()
+            clearMocks(ttsManager, answers = false)
+            every { ttsManager.state } returns ttsStateFlow
+
+            // Toggle OFF -> 3-arg updateContentPreservingState, count == 0
+            viewModel.onIntent(ReaderIntent.ToggleTtsSkipAuthorNote)
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.ttsSkipAuthorNoteEnabled)
+            assertEquals(0, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(exactly = 1) { ttsManager.updateContentPreservingState(fullText, "Chương 1", 0) }
+            verify(exactly = 0) { ttsManager.updateContentPreservingState(any(), any(), any(), any()) }
+
+            // Toggle ON while playing at index 0 -> atomic 4-arg updateContentPreservingState(..., setOf(0)) and count == 2
+            viewModel.onIntent(ReaderIntent.ToggleTtsSkipAuthorNote)
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.ttsSkipAuthorNoteEnabled)
+            assertEquals(2, viewModel.state.value.ttsSkippedParagraphCount)
+            verify(exactly = 1) {
+                ttsManager.updateContentPreservingState(filteredText, "Chương 1", 0, setOf(0))
+            }
+        }
 }

@@ -1,10 +1,15 @@
 package com.personal.apptruyen.ui.downloads
 
-import androidx.compose.animation.*
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -27,6 +32,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.personal.apptruyen.ui.components.AnimatedEmptyState
+import com.personal.apptruyen.ui.components.FadeInListItem
+import com.personal.apptruyen.ui.components.rememberBoundedAnimatedKeys
 import com.personal.apptruyen.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,6 +50,8 @@ fun DownloadsScreen(
     var storyToDelete by remember { mutableStateOf<String?>(null) }
     var isSearchVisible by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val animatedKeys = rememberBoundedAnimatedKeys()
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
 
@@ -155,15 +164,15 @@ fun DownloadsScreen(
                 modifier = Modifier.padding(padding),
             )
         } else {
-            val animatedKeys = remember { mutableSetOf<String>() }
             LazyColumn(
                 // Sử dụng filteredDownloads thay vì allDownloads
+                state = listState,
                 modifier = Modifier.padding(padding),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Storage summary card
-                item {
+                item(key = "storage_summary", contentType = "storage_summary") {
                     val totalSize = filteredDownloads.sumOf { it.estimatedSizeBytes }
                     val totalChapters = filteredDownloads.sumOf { it.downloadedCount }
                     Card(
@@ -200,23 +209,17 @@ fun DownloadsScreen(
                 }
 
                 // Downloaded stories
-                itemsIndexed(filteredDownloads, key = { _, it -> it.story.id }) { index, info ->
+                itemsIndexed(
+                    items = filteredDownloads,
+                    key = { _, it -> it.story.id },
+                    contentType = { _, _ -> "downloaded_story_card" },
+                ) { index, info ->
                     val storyKey = info.story.id
-                    val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
-                    var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
-                    LaunchedEffect(storyKey) {
-                        animatedKeys.add(storyKey)
-                        visible = true
-                    }
-
-                    AnimatedVisibility(
-                        visible = visible,
-                        enter =
-                            fadeIn(tween(300, delayMillis = minOf(index * 50, 500))) +
-                                slideInVertically(
-                                    initialOffsetY = { 50 },
-                                    animationSpec = tween(350, delayMillis = minOf(index * 50, 500)),
-                                ),
+                    FadeInListItem(
+                        itemKey = storyKey,
+                        animatedKeys = animatedKeys,
+                        durationMillis = 220,
+                        delayMillis = minOf(index * 30, 240),
                     ) {
                         Card(
                             onClick = { onStoryClick(info.story.id, info.story.url) },
@@ -313,7 +316,7 @@ fun DownloadsScreen(
                     }
                 }
 
-                item { Spacer(modifier = Modifier.height(16.dp)) }
+                item(key = "bottom_spacer", contentType = "spacer") { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
     }

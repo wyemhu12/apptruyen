@@ -224,8 +224,14 @@ class ReaderViewModel
                 isReloadingTtsForSeek = ttsManager.state.value.isPlaying
                 isUserSeekOverrideActive = true
                 appliedTtsParagraphCount = currentState.paragraphs.size
+                appliedTtsSkippedInlineIndices = emptySet()
                 _state.update { it.copy(ttsSkippedParagraphCount = 0) }
                 ttsManager.setContent(currentState.content, currentState.chapterTitle)
+            } else if (index in appliedTtsSkippedInlineIndices) {
+                appliedTtsSkippedInlineIndices = appliedTtsSkippedInlineIndices - index
+                _state.update {
+                    it.copy(ttsSkippedParagraphCount = (it.ttsSkippedParagraphCount - 1).coerceAtLeast(0))
+                }
             }
             ttsManager.seekAndPlay(index)
         }
@@ -236,6 +242,7 @@ class ReaderViewModel
             val ttsContent: String,
             val ttsParagraphCount: Int,
             val ttsSkippedParagraphCount: Int,
+            val ttsSkippedInlineIndices: Set<Int> = emptySet(),
         )
 
         data class ReaderState(
@@ -311,6 +318,7 @@ class ReaderViewModel
         @Volatile
         private var currentScrollPosition: Int = 0
         private var appliedTtsParagraphCount: Int = 0
+        private var appliedTtsSkippedInlineIndices: Set<Int> = emptySet()
         private var isReloadingTtsForSeek: Boolean = false
         private var isUserSeekOverrideActive: Boolean = false
 
@@ -611,6 +619,7 @@ class ReaderViewModel
                     ttsContent = ttsFiltered.ttsContent,
                     ttsParagraphCount = ttsFiltered.ttsParagraphs.size,
                     ttsSkippedParagraphCount = ttsFiltered.skippedParagraphCount,
+                    ttsSkippedInlineIndices = ttsFiltered.skippedInlineIndices,
                 )
             }
 
@@ -652,11 +661,18 @@ class ReaderViewModel
                                 processedChapter.paragraphs.size
                             }
                         val effectiveSkippedCount =
-                            if (isTtsIdle) {
-                                processedChapter.ttsSkippedParagraphCount
+                            if (wasFullContent) {
+                                0
                             } else {
-                                (processedChapter.paragraphs.size - appliedTtsParagraphCount).coerceAtLeast(0)
+                                processedChapter.ttsSkippedParagraphCount
                             }
+                        val effectiveSkippedInlineIndices =
+                            if (wasFullContent) {
+                                emptySet()
+                            } else {
+                                processedChapter.ttsSkippedInlineIndices
+                            }
+                        appliedTtsSkippedInlineIndices = effectiveSkippedInlineIndices
                         _state.update {
                             it.copy(
                                 content = processedChapter.content,
@@ -668,16 +684,28 @@ class ReaderViewModel
                         refreshPokemonMatches(processedChapter.paragraphs, _state.value.pokemonLookupEnabled)
                         if (isTtsIdle) {
                             ttsManager.setContent(processedChapter.ttsContent, _state.value.chapterTitle)
+                            if (effectiveSkippedInlineIndices.isNotEmpty()) {
+                                ttsManager.setSkippedParagraphIndices(effectiveSkippedInlineIndices)
+                            }
                         } else {
                             val textToLoad = if (wasFullContent) processedChapter.content else processedChapter.ttsContent
                             val currentParagraph = ttsManager.state.value.currentParagraph
                             val maxIdx = (appliedTtsParagraphCount - 1).coerceAtLeast(0)
                             val targetParagraph = currentParagraph.coerceIn(0, maxIdx)
-                            ttsManager.updateContentPreservingState(
-                                textToLoad,
-                                _state.value.chapterTitle,
-                                targetParagraph,
-                            )
+                            if (effectiveSkippedInlineIndices.isEmpty()) {
+                                ttsManager.updateContentPreservingState(
+                                    textToLoad,
+                                    _state.value.chapterTitle,
+                                    targetParagraph,
+                                )
+                            } else {
+                                ttsManager.updateContentPreservingState(
+                                    textToLoad,
+                                    _state.value.chapterTitle,
+                                    targetParagraph,
+                                    effectiveSkippedInlineIndices,
+                                )
+                            }
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
@@ -778,6 +806,7 @@ class ReaderViewModel
                         val maxChapter = if (chapters.isNotEmpty()) chapters.maxOf { it.chapterNumber } else 0
                         isUserSeekOverrideActive = false
                         appliedTtsParagraphCount = processedChapter.ttsParagraphCount
+                        appliedTtsSkippedInlineIndices = processedChapter.ttsSkippedInlineIndices
                         _state.update {
                             it.copy(
                                 chapterTitle = title,
@@ -805,6 +834,9 @@ class ReaderViewModel
                             ttsManager.setContentPaused(processedChapter.ttsContent, title)
                         } else {
                             ttsManager.setContent(processedChapter.ttsContent, title)
+                        }
+                        if (appliedTtsSkippedInlineIndices.isNotEmpty()) {
+                            ttsManager.setSkippedParagraphIndices(appliedTtsSkippedInlineIndices)
                         }
 
                         // Auto-play if requested

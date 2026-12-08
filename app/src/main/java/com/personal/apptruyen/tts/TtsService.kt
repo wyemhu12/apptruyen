@@ -102,6 +102,7 @@ class TtsService : MediaSessionService() {
 
     private var tts: TextToSpeech? = null
     private var paragraphs: List<String> = emptyList()
+    private var skippedParagraphIndices: Set<Int> = emptySet()
     private var currentIndex = 0
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaSession: MediaSession? = null
@@ -356,8 +357,14 @@ class TtsService : MediaSessionService() {
                                         )
                                         return@post
                                     }
-                                    if (currentIndex < paragraphs.size - 1) {
-                                        currentIndex++
+                                    val nextIndex =
+                                        TtsPlaybackStateMachine.findNextSpeakableIndex(
+                                            fromIndex = currentIndex + 1,
+                                            totalParagraphs = paragraphs.size,
+                                            skippedIndices = skippedParagraphIndices,
+                                        )
+                                    if (nextIndex != null) {
+                                        currentIndex = nextIndex
                                         _state.value = _state.value.copy(currentParagraph = currentIndex)
                                         syncPlayerState()
                                         speakCurrent()
@@ -366,9 +373,7 @@ class TtsService : MediaSessionService() {
                                         // 1. Tầng App đặt isPlaying = false để ReaderViewModel kích hoạt autoNextChapter()
                                         // 2. Tầng StateMachine + TtsPlayer giữ BufferingAutoAdvance (STATE_BUFFERING, playWhenReady = true)
                                         //    và duy trì WakeLock + AudioFocus trong tối đa 10s
-                                        _state.value = _state.value.copy(isPlaying = false, isPaused = false)
-                                        stateMachine.startAutoAdvanceBuffering()
-                                        syncPlayerState()
+                                        finishChapterForAutoAdvance()
                                     }
                                 }
                             }
@@ -413,7 +418,25 @@ class TtsService : MediaSessionService() {
         syncPlayerState()
     }
 
+    private fun finishChapterForAutoAdvance(chapterTitleOverride: String? = null) {
+        currentIndex = (paragraphs.size - 1).coerceAtLeast(0)
+        _state.value =
+            _state.value.copy(
+                currentParagraph = currentIndex,
+                totalParagraphs = paragraphs.size,
+                isPlaying = false,
+                isPaused = false,
+                chapterTitle = chapterTitleOverride ?: _state.value.chapterTitle,
+            )
+        stateMachine.startAutoAdvanceBuffering()
+        syncPlayerState()
+    }
+
     // ============ Public API ============
+
+    fun setSkippedParagraphIndices(indices: Set<Int>) {
+        skippedParagraphIndices = indices.filter { it in paragraphs.indices }.toSet()
+    }
 
     fun setContent(
         text: String,
@@ -421,6 +444,7 @@ class TtsService : MediaSessionService() {
     ) {
         stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
+        skippedParagraphIndices = emptySet()
         currentIndex = 0
         _state.value =
             _state.value.copy(
@@ -444,6 +468,7 @@ class TtsService : MediaSessionService() {
     ) {
         tts?.stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
+        skippedParagraphIndices = emptySet()
         currentIndex = 0
         _state.value =
             _state.value.copy(
@@ -467,6 +492,7 @@ class TtsService : MediaSessionService() {
     ) {
         tts?.stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
+        skippedParagraphIndices = emptySet()
         currentIndex = 0
         _state.value =
             _state.value.copy(
@@ -489,11 +515,53 @@ class TtsService : MediaSessionService() {
         chapterTitle: String = "",
         targetIndex: Int,
     ) {
+        updateContentPreservingState(
+            text = text,
+            chapterTitle = chapterTitle,
+            targetIndex = targetIndex,
+            skippedIndices = emptySet(),
+        )
+    }
+
+    /**
+     * Atomically replaces chapter content and inline-skipped paragraph indices before resuming speech.
+     */
+    fun updateContentPreservingState(
+        text: String,
+        chapterTitle: String = "",
+        targetIndex: Int,
+        skippedIndices: Set<Int>,
+    ) {
         val wasPlaying = _state.value.isPlaying
         val wasPaused = _state.value.isPaused
         tts?.stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
-        currentIndex = targetIndex.coerceIn(0, (paragraphs.size - 1).coerceAtLeast(0))
+        skippedParagraphIndices = skippedIndices.filter { it in paragraphs.indices }.toSet()
+        val clampedTarget = targetIndex.coerceIn(0, (paragraphs.size - 1).coerceAtLeast(0))
+        val resolvedIndex =
+            TtsPlaybackStateMachine.findNextSpeakableIndex(
+                fromIndex = clampedTarget,
+                totalParagraphs = paragraphs.size,
+                skippedIndices = skippedParagraphIndices,
+            )
+        if (resolvedIndex == null) {
+            if (wasPlaying) {
+                finishChapterForAutoAdvance(chapterTitleOverride = chapterTitle)
+            } else {
+                currentIndex = clampedTarget
+                _state.value =
+                    _state.value.copy(
+                        currentParagraph = currentIndex,
+                        totalParagraphs = paragraphs.size,
+                        isPlaying = false,
+                        isPaused = wasPaused,
+                        chapterTitle = chapterTitle,
+                    )
+                syncPlayerState()
+            }
+            return
+        }
+        currentIndex = resolvedIndex
         _state.value =
             _state.value.copy(
                 currentParagraph = currentIndex,
@@ -514,7 +582,37 @@ class TtsService : MediaSessionService() {
             syncPlayerState()
             return
         }
-        _state.value = _state.value.copy(isPlaying = true, isPaused = false)
+        val nextIndex =
+            TtsPlaybackStateMachine.findNextSpeakableIndex(
+                fromIndex = currentIndex,
+                totalParagraphs = paragraphs.size,
+                skippedIndices = skippedParagraphIndices,
+            )
+        if (nextIndex == null) {
+            val wasAlreadyPlaying = _state.value.isPlaying
+            if (wasAlreadyPlaying) {
+                finishChapterForAutoAdvance()
+            } else {
+                _state.value =
+                    _state.value.copy(
+                        currentParagraph = (paragraphs.size - 1).coerceAtLeast(0),
+                        isPlaying = true,
+                        isPaused = false,
+                    )
+                acquireWakeLock()
+                requestAudioFocus()
+                startSilentPlayer()
+                syncPlayerState()
+                mainHandler.post {
+                    if (_state.value.isPlaying && stateMachine.state == TtsPlaybackStateMachine.State.Playing) {
+                        finishChapterForAutoAdvance()
+                    }
+                }
+            }
+            return
+        }
+        currentIndex = nextIndex
+        _state.value = _state.value.copy(currentParagraph = currentIndex, isPlaying = true, isPaused = false)
         acquireWakeLock()
         requestAudioFocus()
         startSilentPlayer()
@@ -546,30 +644,35 @@ class TtsService : MediaSessionService() {
     }
 
     fun nextParagraph() {
-        if (currentIndex < paragraphs.size - 1) {
-            val targetIndex = currentIndex + 1
-            if (_state.value.isPlaying || _state.value.isPaused) {
-                seekAndPlay(targetIndex)
-            } else {
-                tts?.stop()
-                currentIndex = targetIndex
-                _state.value = _state.value.copy(currentParagraph = currentIndex)
-                syncPlayerState()
-            }
+        val targetIndex =
+            TtsPlaybackStateMachine.findNextSpeakableIndex(
+                fromIndex = currentIndex + 1,
+                totalParagraphs = paragraphs.size,
+                skippedIndices = skippedParagraphIndices,
+            ) ?: return
+        if (_state.value.isPlaying || _state.value.isPaused) {
+            seekAndPlay(targetIndex)
+        } else {
+            tts?.stop()
+            currentIndex = targetIndex
+            _state.value = _state.value.copy(currentParagraph = currentIndex)
+            syncPlayerState()
         }
     }
 
     fun prevParagraph() {
-        if (currentIndex > 0) {
-            val targetIndex = currentIndex - 1
-            if (_state.value.isPlaying || _state.value.isPaused) {
-                seekAndPlay(targetIndex)
-            } else {
-                tts?.stop()
-                currentIndex = targetIndex
-                _state.value = _state.value.copy(currentParagraph = currentIndex)
-                syncPlayerState()
-            }
+        val targetIndex =
+            TtsPlaybackStateMachine.findPrevSpeakableIndex(
+                fromIndex = currentIndex - 1,
+                skippedIndices = skippedParagraphIndices,
+            ) ?: return
+        if (_state.value.isPlaying || _state.value.isPaused) {
+            seekAndPlay(targetIndex)
+        } else {
+            tts?.stop()
+            currentIndex = targetIndex
+            _state.value = _state.value.copy(currentParagraph = currentIndex)
+            syncPlayerState()
         }
     }
 
@@ -649,6 +752,9 @@ class TtsService : MediaSessionService() {
 
     fun seekAndPlay(index: Int) {
         if (index in paragraphs.indices) {
+            if (index in skippedParagraphIndices) {
+                skippedParagraphIndices = skippedParagraphIndices - index
+            }
             stateMachine.onStopRequested()
             stateMachine.onPlayRequested()
             tts?.stop()
@@ -667,14 +773,34 @@ class TtsService : MediaSessionService() {
             pendingPlayOnInit = true
             return
         }
-        if (currentIndex in paragraphs.indices) {
+        while (currentIndex in paragraphs.indices) {
+            if (currentIndex in skippedParagraphIndices) {
+                currentIndex++
+                continue
+            }
             val processedText = TtsTextPreprocessor.preprocess(paragraphs[currentIndex])
+            if (processedText.isBlank()) {
+                currentIndex++
+                continue
+            }
+            if (_state.value.currentParagraph != currentIndex) {
+                _state.value = _state.value.copy(currentParagraph = currentIndex)
+                syncPlayerState()
+            }
             tts?.speak(
                 processedText,
                 TextToSpeech.QUEUE_FLUSH,
                 null,
                 "paragraph_$currentIndex",
             )
+            return
+        }
+        if (_state.value.isPlaying) {
+            mainHandler.post {
+                if (_state.value.isPlaying && stateMachine.state == TtsPlaybackStateMachine.State.Playing) {
+                    finishChapterForAutoAdvance()
+                }
+            }
         }
     }
 

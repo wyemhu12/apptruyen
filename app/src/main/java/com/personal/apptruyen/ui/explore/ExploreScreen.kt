@@ -1,7 +1,10 @@
 package com.personal.apptruyen.ui.explore
 
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
@@ -25,8 +28,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.apptruyen.data.local.SourceIds
 import com.personal.apptruyen.ui.components.AnimatedEmptyState
+import com.personal.apptruyen.ui.components.FadeInListItem
 import com.personal.apptruyen.ui.components.ShimmerStoryGrid
 import com.personal.apptruyen.ui.components.StoryCardGrid
+import com.personal.apptruyen.ui.components.rememberBoundedAnimatedKeys
+import com.personal.apptruyen.ui.components.shouldTriggerLoadMore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,16 +45,24 @@ fun ExploreScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val loginRequiredSources by viewModel.loginRequiredSources.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
+    val animatedKeys = rememberBoundedAnimatedKeys()
 
-    // Infinity scroll: trigger loadMore when near bottom
+    // Infinity scroll: trigger loadMore when near bottom (safe on Frame 0 before first measure)
     val shouldLoadMore by remember {
         derivedStateOf {
             val lastVisibleItem =
                 gridState.layoutInfo.visibleItemsInfo
                     .lastOrNull()
-                    ?.index ?: 0
+                    ?.index
             val totalItems = gridState.layoutInfo.totalItemsCount
-            lastVisibleItem >= totalItems - 4 && !state.isLoadingMore && state.canLoadMore && !state.isLoading
+            shouldTriggerLoadMore(
+                lastVisibleItemIndex = lastVisibleItem,
+                totalItemsCount = totalItems,
+                prefetchDistance = 4,
+                isLoading = state.isLoading,
+                isLoadingMore = state.isLoadingMore,
+                canLoadMore = state.canLoadMore,
+            )
         }
     }
 
@@ -327,7 +341,6 @@ fun ExploreScreen(
                                         },
                                     )
                                 } else {
-                                    val animatedKeys = remember { mutableSetOf<String>() }
                                     LazyVerticalGrid(
                                         state = gridState,
                                         columns = GridCells.Adaptive(minSize = 150.dp),
@@ -339,23 +352,14 @@ fun ExploreScreen(
                                         itemsIndexed(
                                             items = state.stories,
                                             key = { _, story -> "${story.sourceId}:${story.id}" },
+                                            contentType = { _, _ -> "story_grid_card" },
                                         ) { index, story ->
                                             val storyKey = "${story.sourceId}:${story.id}"
-                                            val alreadyAnimated = remember(storyKey) { storyKey in animatedKeys }
-                                            var visible by remember(storyKey) { mutableStateOf(alreadyAnimated) }
-                                            LaunchedEffect(storyKey) {
-                                                animatedKeys.add(storyKey)
-                                                visible = true
-                                            }
-
-                                            AnimatedVisibility(
-                                                visible = visible,
-                                                enter =
-                                                    fadeIn(tween(300, delayMillis = (index % 6) * 60)) +
-                                                        scaleIn(
-                                                            initialScale = 0.85f,
-                                                            animationSpec = tween(350, delayMillis = (index % 6) * 60),
-                                                        ),
+                                            FadeInListItem(
+                                                itemKey = storyKey,
+                                                animatedKeys = animatedKeys,
+                                                durationMillis = 250,
+                                                delayMillis = (index % 6) * 35,
                                             ) {
                                                 StoryCardGrid(
                                                     story = story,
@@ -366,7 +370,11 @@ fun ExploreScreen(
 
                                         // Loading more indicator
                                         if (state.isLoadingMore) {
-                                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                            item(
+                                                key = "loading_more",
+                                                contentType = "loading_more",
+                                                span = { GridItemSpan(maxLineSpan) },
+                                            ) {
                                                 Box(
                                                     modifier =
                                                         Modifier

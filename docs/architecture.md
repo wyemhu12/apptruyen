@@ -1,6 +1,6 @@
 # Kiến trúc & Cấu trúc dự án
 
-> **Cập nhật lần cuối:** 2026-12-08 16:55
+> **Cập nhật lần cuối:** 2026-12-08 18:19
 
 ## Tổng quan kiến trúc
 
@@ -111,17 +111,18 @@ app/src/main/
 ├── util/
 │   ├── TextReplacementHelper.kt # Thay chữ: DOTS_TO_REMOVE + TextReplacementItem (caseSensitive) + custom JSON
 │   ├── TextFormatHelper.kt      # Tự động format chương truyện (dấu câu, ngắt đoạn)
-│   ├── TtsAuthorNoteSkipHelper.kt # Lọc bỏ lời tác giả / phần cảm ơn cuối chương cho TTS (Hướng 1 + Hướng 2: StoryTtsEndSkipConfig + JSON)
+│   ├── TtsAuthorNotePatterns.kt # Regex, chuẩn hóa Unicode/cluster (ZWSP/fullwidth/NFD) và nhận diện lời tác giả + chữ ký nhúng/dịch
+│   ├── TtsAuthorNoteSkipHelper.kt # Lọc bỏ lời tác giả cuối chương (MAX_TAIL=15, ghép dòng/inline) & chữ ký nguồn (skippedInlineIndices) cho TTS
 │   ├── PokemonLookupHelper.kt   # Trie Longest-Match-First nhận diện tên Pokémon + từ điển Hán-Việt/đồng nhân
 │   └── CrashHandler.kt         # UncaughtExceptionHandler (catch Throwable + finally defaultHandler) → local crash log files
 ├── tts/
-│   ├── TtsManager.kt            # Service proxy (on-demand startService + pendingPlay/pendingSeekAndPlayIndex queue)
-│   ├── TtsService.kt            # Media3 MediaSessionService + DefaultMediaNotificationProvider + pendingSpeed
+│   ├── TtsManager.kt            # Service proxy (on-demand startService + pendingSkippedParagraphIndices + 4-arg atomic updateContentPreservingState)
+│   ├── TtsService.kt            # Media3 MediaSessionService + skippedParagraphIndices + 4-arg atomic update + unified finishChapterForAutoAdvance
 │   ├── TtsPlayer.kt             # Media3 SimpleBasePlayer (10 commands + timeline MediaItem + PLAYBACK_TYPE_REMOTE pocket volume routing)
 │   ├── TtsPocketModePolicy.kt   # Pure Kotlin policy xác định isSessionActive, shouldEnablePocketMode & resolveDoublePressDownAction
 │   ├── TtsVolumeDoublePressController.kt # State machine nhấn đúp phím âm lượng khi tắt màn hình (debounce 450ms, holdGuard 80ms, chống giữ phím)
 │   ├── TtsHapticFeedbackHelper.kt # Rung phản hồi xúc giác nhẹ (EFFECT_CLICK) khi nhận diện nhấn đúp phím âm lượng
-│   ├── TtsPlaybackStateMachine.kt # State machine thuần Kotlin (auto-advance 10s timer, PausedDuringAutoAdvance, suppressNextPlay)
+│   ├── TtsPlaybackStateMachine.kt # State machine thuần Kotlin (auto-advance 10s, PausedDuringAutoAdvance, findNext/PrevSpeakableIndex)
 │   └── TtsTextPreprocessor.kt   # Xử lý text trước khi gửi TTS
 ├── download/
 │   └── DownloadService.kt       # Foreground Service cho tải truyện (dataSync, ID=3001, song song TTS)
@@ -130,6 +131,7 @@ app/src/main/
 │   │   ├── AppNavigation.kt     # NavHost + Bottom Nav (animated, SourceLogin route, consumeWindowInsets)
 │   │   └── NavigationUtils.kt   # Mã hóa/giải mã URL & route params an toàn (Base64 URL-safe + sentinel "_" + tiền tố "b64_")
 │   ├── components/              # Shared UI components
+│   │   ├── LazyScrollHelpers.kt # shouldTriggerLoadMore (chặn Frame-0), BoundedAnimatedKeyStore (saveable LRU 120) & FadeInListItem (graphicsLayer alpha)
 │   │   ├── ShimmerEffect.kt     # Skeleton loading animations (MaterialTheme.colorScheme)
 │   │   ├── AnimatedEmptyState.kt # Animated empty state
 │   │   ├── StoryCardPremium.kt  # Premium list & grid cards (badges WD, TTV, SST, TC, TF)
@@ -138,12 +140,12 @@ app/src/main/
 │   │   ├── SourceLoginScreen.kt # WebView login flow + strict host/scheme navigation guard
 │   │   ├── SourceLoginViewModel.kt # StateFlow + verify session
 │   │   └── PasteCookieDialog.kt # Fallback dán cookie express.sid
-│   ├── home/                    # Trang chủ (premium tabs, dynamic 7-day chart, hasReadingHistory)
-│   ├── explore/                 # Khám Phá (Adaptive grid minSize=150.dp, login banner, chống lặp loadMore)
+│   ├── home/                    # Trang chủ (hoisted LazyListState, FadeInListItem, dynamic 7-day chart, hasReadingHistory)
+│   ├── explore/                 # Khám Phá (Adaptive grid minSize=150.dp, FadeInListItem, shouldTriggerLoadMore, login banner)
 │   │   ├── ExploreViewModel.kt  # Infinity scroll, pull-refresh, loginRequiredSources
 │   │   └── ExploreScreen.kt
-│   ├── search/                  # Tìm kiếm + bộ lọc thể loại/số chương/trạng thái (login banner, imePadding)
-│   │   ├── SearchViewModel.kt   # loginRequiredSources StateFlow, browseByFilterOnly, chống lặp loadMore
+│   ├── search/                  # Tìm kiếm + bộ lọc (FadeInListItem, shouldTriggerLoadMore, initializeQueryIfNeeded, imePadding)
+│   │   ├── SearchViewModel.kt   # loginRequiredSources StateFlow, browseByFilterOnly, idempotent initializeQueryIfNeeded
 │   │   └── SearchScreen.kt
 │   ├── detail/                  # Chi tiết truyện (hero header)
 │   │   ├── StoryDetailScreen.kt # HeroSection, ActionButtonsSection, DownloadProgressCard, DownloadRangeDialog, đảo chiều & tìm nhanh chương
@@ -159,7 +161,7 @@ app/src/main/
 │   │   ├── TtsAuthorNoteSkipSection.kt # Công tắc tổng + badge số đoạn đã cắt + cấu hình cắt đuôi chương TTS riêng cho từng truyện
 │   │   ├── ChapterNavigation.kt # NextChapter + PrevChapter sections
 │   │   └── ChapterListPanel.kt  # Slide-in chapter list panel (safeDrawingPadding + search filter)
-│   ├── downloads/               # Quản lý tải (stats card + errorMessage Snackbar)
+│   ├── downloads/               # Quản lý tải (hoisted LazyListState, FadeInListItem, stats card + errorMessage Snackbar)
 │   ├── settings/                # Cài đặt (grouped cards, tài khoản nguồn truyện, bảo vệ nguồn cuối cùng)
 │   │   ├── SettingsScreen.kt
 │   │   └── SettingsViewModel.kt # DataStore persistence, reactive getAuthState, intersect(ALL_SOURCES)
