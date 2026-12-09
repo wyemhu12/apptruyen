@@ -25,8 +25,8 @@ android {
         applicationId = "com.personal.apptruyen"
         minSdk = 26
         targetSdk = 36
-        versionCode = 59
-        versionName = "3.1.1"
+        versionCode = 60
+        versionName = "3.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -77,6 +77,14 @@ android {
         }
         jniLibs {
             useLegacyPackaging = false
+        }
+    }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
         }
     }
     lint {

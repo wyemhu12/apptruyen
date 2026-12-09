@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-09 (versionCode 60)
+
 ### Thêm mới
 
 - **Bộ chọn System TTS Engine & Engine AI Offline VieNeu-TTS v3 Turbo INT8 kèm Giới hạn luồng CPU (2026-12-09)**:
@@ -13,7 +15,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
     - Khai báo `<queries>` cho `android.intent.action.TTS_SERVICE` hỗ trợ Android 11–16 (`targetSdk 36`), liệt kê đầy đủ các bộ máy TTS cài trên máy (Google TTS, SherpaTTS, Samsung TTS...) và dò danh sách giọng tiếng Việt offline (`vi`/`vie`) không khởi động `TtsService`.
     - Bổ sung `SystemTtsBackend` với `initGeneration` chống callback cũ, tự động chuyển về bộ máy mặc định thiết bị nếu gói đã khôi phục bị gỡ cài đặt, và tự xóa giọng cũ (`TTS_VOICE = ""`) khi đổi bộ máy hệ thống.
   - **Engine Offline VieNeu-TTS v3 Turbo INT8 (`tts/vieneu/*`, `TtsModule.kt`, `app/build.gradle.kts`, `app/lint.xml`, `app/proguard-rules.pro`)**:
-    - Bổ sung phụ thuộc `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` và `net.java.dev.jna:jna:5.19.1@aar` (`useLegacyPackaging = false` căn chỉnh trang 16 KB cho Android 15/16, quy tắc Lint `InvalidPackage` phạm vi JNA, quy tắc ProGuard/R8 đầy đủ).
+    - Bổ sung phụ thuộc `com.microsoft.onnxruntime:onnxruntime-android:1.32.0` và `net.java.dev.jna:jna:5.19.1@aar` (`useLegacyPackaging = false` căn chỉnh trang 16 KB cho Android 15/16, bật `splits.abi` xuất đồng thời 2 bản APK riêng `arm64-v8a` gọn nhẹ và `universal` tương thích mọi kiến trúc theo quyết định PD-1, quy tắc Lint `InvalidPackage` phạm vi JNA, quy tắc ProGuard/R8 đầy đủ).
     - Triển khai đầy đủ chuỗi tổng hợp 100% offline: `VieNeuTextChunker` (giữ dấu ngoặc kép cho hội thoại tiếng Việt), `SeaG2pLibrary`/`SeaG2pPhonemizer` (JNA UTF-8, `Mutex`, `ABI v1`, hạ cấp an toàn khi thiếu `libsea_g2p_rs.so`), `VieNeuBpeTokenizer` (NFC + GPT-2 regex + ByteLevel BPE), `NpyNpzLoader` (đọc streaming 32 KB tránh OOM), `VieNeuSampler` (`RepetitionHistory` 64 khung + LayerNorm anchor), `MossStreamingCodec` (54 direct `ByteBuffer`), `VieNeuOnnxSynthesizer` (`interOp=1`, `intraOp=2/4/6`, `session.intra_op.allow_spinning="0"`), `AudioTrackStreamPlayer` (atomic refcount không chặn Main thread, `release()` pinned tuyến tính, `startThresholdInFrames` API 31+ và đệm zero-silence cho đoạn hội thoại ngắn `< 0.50s` trước `awaitDrain`), và `VieNeuTtsBackend` (điều tiết lead `> 2.5s`, tự xả RAM sau 3 phút rảnh).
     - Trình quản lý tải mô hình on-demand `VieNeuModelManager` (~273 MB, 8 tệp nhị phân xác thực SHA-256 + byte-size + 3 JSON + 25 giọng preset, chạy trên `@ApplicationScope` với `CookieJar.NO_COOKIES`, kiểm tra dung lượng trống, hỗ trợ hủy/tải tiếp, `modelOperationMutex` + trạng thái `Deleting` xả handle trước khi xóa, loại trừ Auto Backup/Device Transfer qua `backup_rules.xml` & `data_extraction_rules.xml`).
   - **Workflow GitHub Actions biên dịch `libsea_g2p_rs.so` (`.github/workflows/build-sea-g2p-android.yml`)**:

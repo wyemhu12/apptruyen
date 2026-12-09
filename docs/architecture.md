@@ -42,6 +42,8 @@
 app/src/main/
 ├── assets/
 │   └── pokemon_pokedex.json     # Từ điển 1.025 loài Pokémon (1.309 hình thái, tên Việt/Hán-Việt/Anh/Trung/Nhật + đồng nhân)
+├── jniLibs/arm64-v8a/
+│   └── libsea_g2p_rs.so         # Thư viện native C ABI sea-g2p v0.11.0 (16 KB aligned, biên dịch qua GitHub Actions, gọi qua JNA)
 └── java/com/personal/apptruyen/
 ├── di/                          # Hilt DI modules
 │   ├── AppModule.kt             # Provides Room 3 DB (BundledSQLiteDriver), DatabaseTransactionRunner, DAOs, CoroutineScope, CookieStore, OkHttpClient (ResilientDohDns)

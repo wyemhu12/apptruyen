@@ -2,7 +2,7 @@
 
 > **Cập nhật lần cuối:** 2026-12-09
 
-## Phiên bản hiện tại: v3.1.1
+## Phiên bản hiện tại: v3.2.0
 
 ## MVP Status
 
@@ -252,6 +252,7 @@
 | 2026-11-09 | **Release v3.1.0** (versionCode 58): Điều khiển TTS bằng thao tác nhấn đúp phím âm lượng khi tắt màn hình bỏ túi (Double Volume Up = qua chương sau, Double Volume Down = tạm dừng/phát tiếp, Single press = chỉnh âm lượng sau 450ms, chống giữ phím auto-repeat, rung phản hồi xúc giác nhẹ `EFFECT_CLICK`, công tắc trong Cài đặt), mở rộng bộ lọc lời tác giả cuối chương cho truyện convert VietPhrase / Cà chua & sửa lỗi mất bộ lọc khi nhấn giữ đoạn văn, và bộ 401 Unit Tests (`apptruyenv310-release.apk`). |
 | 2026-12-08 | **Nâng cấp Governance theo chuẩn TaktWake (Gemini-Native MAS)**: Tinh gọn `AGENTS.md`, `.agents/README.md`, 7 rules (`00-core`..`06-docs`, kéo `always_on` từ `19.622` xuống `8.818` ký tự), 3 subagents (`model: inherit` + Independent Critic Pass + `Critic Floor >= 3`) và 4 skills `apptruyen-*` + `.agents/skills/README.md` về đúng domain AppTruyen (2 nguồn hoạt động SsTruyện & Wikidich); tách Code Freeze Guard thành 4 module ESM (`guard-paths.js`, `command-policy.js`, `plan-scope.js`, `code-freeze-guard.js`), vá Read Guard trên `.agents/hooks.json`, bổ sung `scripts/{code-freeze-guard,verify-plan,verify-docs}.mjs`, thêm job CI `governance`, gỡ bỏ 7 file legacy Dual-Reviewer Claude CLI và phủ 5 bộ `node:test`. |
 | 2026-12-08 | **Release v3.1.1** (versionCode 59): Khắc phục lỗi nhảy cuộn ngược khi bấm Back từ màn hình Chi tiết truyện trên `ExploreScreen`/`SearchScreen`/`HomeScreen`/`DownloadsScreen` (`FadeInListItem` `graphicsLayer` + `BoundedAnimatedKeyStore` + `shouldTriggerLoadMore` + `initializeQueryIfNeeded`), vá lỗi lọt lời tác giả TTS (ký tự ẩn/fullwidth, `p. s:`, ghép dòng đơn/inline, VietPhrase lịch đăng chương, `MAX_TAIL_PARAGRAPHS = 15`), bổ sung lọc tự động chữ ký nhúng/dịch (`Truyện được nhúng bởi...`, `Truyện được dịch bởi...`) không lệch chỉ mục đoạn (`skippedInlineIndices` + 4-arg atomic `updateContentPreservingState`), và bộ 409 Unit Tests (`apptruyenv311-release.apk`). |
+| 2026-12-09 | **Release v3.2.0** (versionCode 60): Bộ chọn System TTS Engine (Google TTS, SherpaTTS, Samsung TTS...) & tích hợp engine AI offline **VieNeu-TTS v3 Turbo INT8** (ONNX Runtime `1.32.0`, JNA `5.19.1`, `libsea_g2p_rs.so` v0.11.0 16 KB aligned qua GitHub Actions, tải on-demand ~273 MB xác thực SHA-256 trên 8 tệp nhị phân, 25 giọng tiếng Việt, giới hạn luồng CPU `2/4/6`, tự xả RAM sau 3 phút rảnh, `AudioTrackStreamPlayer` atomic refcount + zero-pad `< 0.50s`), xuất riêng bản `arm64-v8a` gọn nhẹ (`apptruyenv320-arm64-v8a-release.apk`) song song bản `universal`, và bộ 447 Unit Tests. |
 
 
 
