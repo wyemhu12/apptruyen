@@ -1,0 +1,139 @@
+name: Build sea-g2p Android (arm64-v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sea_g2p_tag:
+        description: 'Release tag of pnnbao97/sea-g2p to compile (e.g. v0.11.0)'
+        required: true
+        default: 'v0.11.0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-arm64-v8a:
+    name: Cross-compile libsea_g2p_rs.so (arm64-v8a, API 26, 16 KB aligned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Validate sea-g2p release tag
+        env:
+          SEA_G2P_TAG: ${{ inputs.sea_g2p_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SEA_G2P_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid sea_g2p_tag '$SEA_G2P_TAG'. Expected semantic tag format like v0.11.0."
+            exit 1
+          fi
+          echo "Validated sea-g2p tag: $SEA_G2P_TAG"
+
+      - name: Clone pnnbao97/sea-g2p
+        env:
+          SEA_G2P_TAG: ${{ inputs.sea_g2p_tag }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$SEA_G2P_TAG" https://github.com/pnnbao97/sea-g2p.git sea-g2p-src
+
+      - name: Install Rust aarch64-linux-android target
+        run: |
+          set -euo pipefail
+          rustup show
+          rustup target add aarch64-linux-android
+
+      - name: Locate Android NDK toolchain and build libsea_g2p_rs.so
+        run: |
+          set -euo pipefail
+          NDK_ROOT="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z "$NDK_ROOT" || ! -d "$NDK_ROOT" ]]; then
+            NDK_ROOT="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [[ -z "$NDK_ROOT" || ! -d "$NDK_ROOT" ]]; then
+            echo "::error::Android NDK not found on runner."
+            exit 1
+          fi
+
+          TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
+          CLANG="$TOOLCHAIN/bin/aarch64-linux-android26-clang"
+          LLVM_AR="$TOOLCHAIN/bin/llvm-ar"
+          if [[ ! -x "$CLANG" ]]; then
+            echo "::error::Expected NDK clang not found at $CLANG"
+            exit 1
+          fi
+
+          echo "Using Android NDK: $NDK_ROOT"
+          echo "TOOLCHAIN=$TOOLCHAIN" >> "$GITHUB_ENV"
+
+          cd sea-g2p-src
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$LLVM_AR"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+
+          cargo build --release --target aarch64-linux-android --no-default-features --features capi
+
+      - name: Verify C ABI symbols, 16 KB ELF alignment, and package artifact
+        env:
+          SEA_G2P_TAG: ${{ inputs.sea_g2p_tag }}
+        run: |
+          set -euo pipefail
+          SO_SRC="sea-g2p-src/target/aarch64-linux-android/release/libsea_g2p_rs.so"
+          if [[ ! -f "$SO_SRC" ]]; then
+            echo "::error::Compiled shared library missing at $SO_SRC"
+            exit 1
+          fi
+
+          mkdir -p out/arm64-v8a
+          cp "$SO_SRC" out/arm64-v8a/libsea_g2p_rs.so
+          "$TOOLCHAIN/bin/llvm-strip" --strip-unneeded out/arm64-v8a/libsea_g2p_rs.so
+
+          echo "=== Verifying exported C ABI symbols (8 required) ==="
+          EXPORTED="$("$TOOLCHAIN/bin/llvm-nm" -D --defined-only out/arm64-v8a/libsea_g2p_rs.so)"
+          REQUIRED_SYMBOLS=(
+            sea_g2p_abi_version
+            sea_g2p_last_error
+            sea_g2p_open
+            sea_g2p_close
+            sea_g2p_string_free
+            sea_g2p_phonemize
+            sea_g2p_normalize
+            sea_g2p_punc_norm
+          )
+          for sym in "${REQUIRED_SYMBOLS[@]}"; do
+            if ! grep -Eq "[[:space:]]T[[:space:]]+${sym}$" <<< "$EXPORTED"; then
+              echo "::error::Missing required exported symbol: $sym"
+              echo "$EXPORTED"
+              exit 1
+            fi
+            echo "  OK: $sym"
+          done
+
+          echo "=== Verifying 16 KB ELF LOAD segment alignment ==="
+          LOAD_HEADERS="$("$TOOLCHAIN/bin/llvm-readelf" -lW out/arm64-v8a/libsea_g2p_rs.so)"
+          echo "$LOAD_HEADERS"
+          if ! grep -E "^[[:space:]]*LOAD[[:space:]]" <<< "$LOAD_HEADERS" | awk '{print $NF}' | grep -Eq "^(0x4000|0x10000|0x40000)$"; then
+            echo "::error::ELF LOAD segment alignment is not >= 16 KB (0x4000)."
+            exit 1
+          fi
+          while read -r align; do
+            val=$((align))
+            if (( val < 16384 )); then
+              echo "::error::Found LOAD segment with alignment $align (< 16384)."
+              exit 1
+            fi
+          done < <(grep -E "^[[:space:]]*LOAD[[:space:]]" <<< "$LOAD_HEADERS" | awk '{print $NF}')
+
+          (cd out/arm64-v8a && sha256sum libsea_g2p_rs.so > ../SHA256SUMS.txt)
+          cat out/SHA256SUMS.txt
+          ls -lh out/arm64-v8a/libsea_g2p_rs.so
+
+      - name: Upload libsea_g2p_rs.so artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libsea_g2p_rs-arm64-v8a-${{ inputs.sea_g2p_tag }}
+          path: |
+            out/arm64-v8a/libsea_g2p_rs.so
+            out/SHA256SUMS.txt
+          retention-days: 30
+          if-no-files-found: error

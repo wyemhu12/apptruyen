@@ -49,7 +49,7 @@ class TtsManager
         private var pendingPausedContent: Pair<String, String>? = null
         private var pendingSpeed: Float? = null
         private var pendingPitch: Float? = null
-        private var pendingVoice: String? = null
+        private var pendingVoice: Pair<TtsEngineMode, String>? = null
         private var pendingSkippedParagraphIndices: Set<Int>? = null
         private var pendingSeekParagraphIndex: Int? = null
         private var pendingPlay = false
@@ -102,8 +102,8 @@ class TtsManager
                         svc.setPitch(pitch)
                         pendingPitch = null
                     }
-                    pendingVoice?.let { voice ->
-                        svc.setVoice(voice)
+                    pendingVoice?.let { (mode, voice) ->
+                        svc.setVoice(voice, mode)
                         pendingVoice = null
                     }
 
@@ -351,7 +351,20 @@ class TtsManager
             if (isBound && svc != null) {
                 svc.setVoice(voiceName)
             } else {
-                pendingVoice = voiceName
+                pendingVoice = TtsEngineMode.SYSTEM to voiceName
+            }
+        }
+
+        fun setVoice(
+            voiceName: String,
+            engineMode: TtsEngineMode,
+        ) {
+            _state.value = _state.value.copy(currentVoiceName = voiceName)
+            val svc = service
+            if (isBound && svc != null) {
+                svc.setVoice(voiceName, engineMode)
+            } else {
+                pendingVoice = engineMode to voiceName
             }
         }
 
@@ -363,6 +376,7 @@ class TtsManager
             pendingPausedContent = null
             pendingSkippedParagraphIndices = null
             pendingSeekParagraphIndex = null
+            pendingVoice = null
             pendingPlay = false
             pendingSeekAndPlayIndex = null
             service?.stop()

@@ -77,3 +77,26 @@
 -keepclasseswithmembers class com.personal.apptruyen.data.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# --- ONNX Runtime Android (VieNeu-TTS v3 Turbo) ---
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
+# --- JNA (sea-g2p C ABI bridge) ---
+-dontwarn java.awt.**
+-dontwarn java.beans.**
+-dontwarn com.sun.jna.**
+-keep class com.sun.jna.** { *; }
+-keep interface com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.Library { *; }
+-keep interface com.personal.apptruyen.tts.vieneu.SeaG2pLibrary { *; }
+
+# --- VieNeu-TTS Kotlinx Serialization models ---
+-keep @kotlinx.serialization.Serializable class com.personal.apptruyen.tts.vieneu.** { *; }
+-keep,includedescriptorclasses class com.personal.apptruyen.tts.vieneu.**$$serializer { *; }
+-keepclassmembers class com.personal.apptruyen.tts.vieneu.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.personal.apptruyen.tts.vieneu.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

@@ -1,6 +1,6 @@
 # Kiến trúc & Cấu trúc dự án
 
-> **Cập nhật lần cuối:** 2026-12-08 18:19
+> **Cập nhật lần cuối:** 2026-12-09
 
 ## Tổng quan kiến trúc
 
@@ -48,6 +48,7 @@ app/src/main/
 │   ├── CoilModule.kt            # Provides @Singleton ImageLoader (OkHttpNetworkFetcherFactory + buildImageOkHttpClient, MemoryCache 25%, DiskCache 50MB)
 │   ├── RepositoryModule.kt      # @Binds IStoryRepository, ISourceAuthRepository, IPokemonRepository
 │   ├── ScraperModule.kt         # @Binds @IntoSet: SsTruyen (sstruyen.pics) + Wikidich → Set<StorySource>
+│   ├── TtsModule.kt             # @Binds ISystemTtsInspector, ISeaG2pPhonemizer, IVieNeuSynthesizer, IVieNeuModelManager
 │   └── ApplicationScope.kt     # @Qualifier cho app-scoped CoroutineScope
 ├── data/
 │   ├── model/                   # Domain models (không phụ thuộc Room)
@@ -116,14 +117,30 @@ app/src/main/
 │   ├── PokemonLookupHelper.kt   # Trie Longest-Match-First nhận diện tên Pokémon + từ điển Hán-Việt/đồng nhân
 │   └── CrashHandler.kt         # UncaughtExceptionHandler (catch Throwable + finally defaultHandler) → local crash log files
 ├── tts/
-│   ├── TtsManager.kt            # Service proxy (on-demand startService + pendingSkippedParagraphIndices + 4-arg atomic updateContentPreservingState)
+│   ├── TtsEngineModels.kt       # TtsEngineMode, SystemTtsEngineInfo, TtsVoiceOption, ISystemTtsInspector, TtsEngineBackend/Callbacks
+│   ├── SystemTtsEngineCatalog.kt # Liệt kê bộ máy TTS hệ thống (API 33+ ResolveInfoFlags) & dò giọng tiếng Việt offline (AtomicReference timeout cleanup)
+│   ├── SystemTtsBackend.kt      # Backend Android TextToSpeech hỗ trợ chọn enginePackage, initGeneration guard, fallback mặc định thiết bị & TtsTextPreprocessor
+│   ├── TtsManager.kt            # Service proxy (on-demand startService + mode-tagged pendingVoice + pendingSkippedParagraphIndices + 4-arg atomic updateContentPreservingState)
 │   ├── TtsService.kt            # Media3 MediaSessionService + skippedParagraphIndices + 4-arg atomic update + unified finishChapterForAutoAdvance
 │   ├── TtsPlayer.kt             # Media3 SimpleBasePlayer (10 commands + timeline MediaItem + PLAYBACK_TYPE_REMOTE pocket volume routing)
 │   ├── TtsPocketModePolicy.kt   # Pure Kotlin policy xác định isSessionActive, shouldEnablePocketMode & resolveDoublePressDownAction
 │   ├── TtsVolumeDoublePressController.kt # State machine nhấn đúp phím âm lượng khi tắt màn hình (debounce 450ms, holdGuard 80ms, chống giữ phím)
 │   ├── TtsHapticFeedbackHelper.kt # Rung phản hồi xúc giác nhẹ (EFFECT_CLICK) khi nhận diện nhấn đúp phím âm lượng
 │   ├── TtsPlaybackStateMachine.kt # State machine thuần Kotlin (auto-advance 10s, PausedDuringAutoAdvance, findNext/PrevSpeakableIndex)
-│   └── TtsTextPreprocessor.kt   # Xử lý text trước khi gửi TTS
+│   ├── TtsTextPreprocessor.kt   # Xử lý text trước khi gửi System TTS (VieNeu giữ dấu ngoặc kép cho VieNeuTextChunker)
+│   └── vieneu/                  # Engine AI VieNeu-TTS v3 Turbo INT8 100% offline (ONNX Runtime 1.32.0 + JNA 5.19.1)
+│       ├── VieNeuModels.kt      # Inventory 8 tệp nhị phân SHA-256 (272.85 MB), VieNeuModelDownloadState, manifest 25 giọng, stripEncoderPadFrame (455)
+│       ├── VieNeuModelManager.kt # Tải on-demand trên @ApplicationScope (CookieJar.NO_COOKIES + ResilientDohDns), xác thực SHA-256, modelOperationMutex + Deleting guard
+│       ├── SeaG2pLibrary.kt     # JNA C ABI binding (8 hàm sea_g2p_*, UTF-8, UnsatisfiedLinkError safe)
+│       ├── SeaG2pPhonemizer.kt  # Wrapper an toàn luồng (Mutex, ABI v1, borrowed last_error, free owned Pointer trong finally)
+│       ├── VieNeuTextChunker.kt # Chia câu/chunk giữ hội thoại tiếng Việt, đếm âm tiết, giới hạn frame & tính khoảng nghỉ
+│       ├── VieNeuBpeTokenizer.kt # ByteLevel BPE tokenizer thuần Kotlin (NFC, special tokens, GPT-2 regex, pair-array & string merges)
+│       ├── NpyNpzLoader.kt      # Đọc streaming 32 KB .npy/.npz (<f2 float16, <f4, <f8) tránh tràn bộ nhớ Dalvik
+│       ├── VieNeuSampler.kt     # RepetitionHistory (window 64), speaker anchor LayerNorm, embedRows, top-k/top-p sampling
+│       ├── MossStreamingCodec.kt # Giải mã MOSS 48 kHz streaming dùng 54 direct ByteBuffer tái sử dụng (không gọi tensor.value)
+│       ├── VieNeuOnnxSynthesizer.kt # Phiên ONNX INT8 (interOp=1, intraOp=2/4/6, allow_spinning=0) & vòng lặp streaming frame
+│       ├── AudioTrackStreamPlayer.kt # Streaming AudioTrack 48 kHz với atomic refcount không chặn Main, startThreshold API 31+, zero-pad đoạn ngắn < 0.50s & awaitDrain
+│       └── VieNeuTtsBackend.kt  # TtsEngineBackend tích hợp điều tiết lead > 2.5s, awaitDrain trước onDone & tự xả RAM sau 3 phút rảnh
 ├── download/
 │   └── DownloadService.kt       # Foreground Service cho tải truyện (dataSync, ID=3001, song song TTS)
 ├── ui/
@@ -162,7 +179,9 @@ app/src/main/
 │   │   ├── ChapterNavigation.kt # NextChapter + PrevChapter sections
 │   │   └── ChapterListPanel.kt  # Slide-in chapter list panel (safeDrawingPadding + search filter)
 │   ├── downloads/               # Quản lý tải (hoisted LazyListState, FadeInListItem, stats card + errorMessage Snackbar)
-│   ├── settings/                # Cài đặt (grouped cards, tài khoản nguồn truyện, bảo vệ nguồn cuối cùng)
+│   ├── settings/                # Cài đặt (grouped cards, tài khoản nguồn truyện, chọn bộ máy TTS hệ thống & VieNeu AI offline)
+│   │   ├── SettingsModels.kt    # ReaderThemeOption, AppThemeMode, BackupState, SettingsState (ImmutableList), buildSettingsState
+│   │   ├── TtsSettingsSection.kt # UI chọn chế độ TTS, System Engine Picker, Quản lý tải/xóa mô hình VieNeu, giọng đọc & giới hạn luồng CPU (2/4/6)
 │   │   ├── SettingsScreen.kt
 │   │   └── SettingsViewModel.kt # DataStore persistence, reactive getAuthState, intersect(ALL_SOURCES)
 │   ├── splash/                  # Splash screen (loading, delay 800ms)
@@ -262,7 +281,7 @@ docs/
 4. **Đọc offline**: ReaderVM → Repository → check Room cache → hit → return cached content
 5. **Chi tiết offline**: DetailVM → Repository → Room cache hit (offline-first, web fallback)
 6. **Tải**: DetailVM (sắp xếp `sortedBy { it.chapterNumber }` trước khi gửi) → DownloadService (ForegroundService) → `DownloadRepository.downloadChapters()` → chia lô 4 chương (`DOWNLOAD_BATCH_SIZE = 4`, hoặc 1 chương với Wikidich) → tải song song mỗi lô (`fetchChapterWithRetry` tối đa `MAX_RETRY_ATTEMPTS = 3` kèm exponential backoff `1000ms`/`2000ms`) → sắp xếp theo `chapterNumber` tăng dần (`sortedBy`) → tuần tự lưu Room DB qua `persistDownloadedChapter` (`saveChapterContent` + `updateChapterMetadata`) + gom chương lỗi tạm thời vào `failedChapters` để chạy 1 lượt tải bù (`retryPass` tuần tự cuối phiên, giữ nguyên nhịp nghỉ 15–20s cho Wikidich và dừng ngay nếu gặp lỗi xác thực/403/429/503) + emit `Flow<DownloadProgress>`
-7. **TTS**: ReaderVM → TtsManager (proxy) → TtsService (ForegroundService) → TtsTextPreprocessor → TextToSpeech API
+7. **TTS**: ReaderVM → TtsManager (proxy, mode-tagged `pendingVoice`) → TtsService (ForegroundService + Media3) → `SystemTtsBackend` (`TtsTextPreprocessor` → Android `TextToSpeech` theo `enginePackage`) HOẶC `VieNeuTtsBackend` (`VieNeuTextChunker` → `SeaG2pPhonemizer` → `VieNeuOnnxSynthesizer` + `MossStreamingCodec` → `AudioTrackStreamPlayer` 48 kHz, fallback tự động về `SystemTtsBackend` khi thiếu `libsea_g2p_rs.so`/mô hình)
 8. **TTS ngầm**: TtsService + WakeLock + MediaSession → tai nghe controls + notification
 9. **TTS auto-advance**: TtsService đọc xong → ReaderVM detect → auto load chương tiếp + play
 10. **Settings**: SettingsVM ↔ DataStore ← ReaderVM đọc khi khởi tạo (tốc độ, cỡ chữ, giao diện)

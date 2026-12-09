@@ -3,18 +3,23 @@ package com.personal.apptruyen.ui.settings
 import android.content.Context
 import android.net.Uri
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.personal.apptruyen.data.local.SettingsKeys
 import com.personal.apptruyen.data.local.SourceIds
-import com.personal.apptruyen.data.local.getIntSafe
 import com.personal.apptruyen.data.local.healCorruptedIntPreferences
 import com.personal.apptruyen.data.repository.BackupRepository
 import com.personal.apptruyen.data.repository.ISourceAuthRepository
+import com.personal.apptruyen.tts.ISystemTtsInspector
+import com.personal.apptruyen.tts.SystemTtsEngineInfo
+import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.tts.TtsManager
 import com.personal.apptruyen.tts.TtsService
+import com.personal.apptruyen.tts.TtsVoiceOption
+import com.personal.apptruyen.tts.vieneu.IVieNeuModelManager
 import com.personal.apptruyen.util.CrashHandler
 import com.personal.apptruyen.util.TextReplacementHelper
 import com.personal.apptruyen.util.TextReplacementItem
@@ -24,55 +29,19 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
-
-enum class ReaderThemeOption(
-    val value: Int,
-    val label: String,
-) {
-    LIGHT(0, "Sáng"),
-    DARK(1, "Tối"),
-    SEPIA(2, "Sepia"),
-    ;
-
-    companion object {
-        fun fromValue(value: Int) = entries.firstOrNull { it.value == value } ?: LIGHT
-    }
-}
-
-enum class AppThemeMode(
-    val value: Int,
-    val label: String,
-) {
-    SYSTEM(0, "Hệ thống"),
-    LIGHT(1, "Sáng"),
-    DARK(2, "Tối"),
-    ;
-
-    companion object {
-        fun fromValue(value: Int) = entries.firstOrNull { it.value == value } ?: SYSTEM
-    }
-}
-
-sealed class BackupState {
-    data object Idle : BackupState()
-
-    data object Exporting : BackupState()
-
-    data object Importing : BackupState()
-
-    data class Success(
-        val message: String,
-    ) : BackupState()
-
-    data class Error(
-        val message: String,
-    ) : BackupState()
-}
 
 @HiltViewModel
 class SettingsViewModel
@@ -82,28 +51,10 @@ class SettingsViewModel
         private val backupRepository: BackupRepository,
         private val authRepository: ISourceAuthRepository,
         private val ttsManager: TtsManager,
+        private val systemTtsInspector: ISystemTtsInspector,
+        private val vieNeuModelManager: IVieNeuModelManager,
     ) : ViewModel() {
-
         val ttsState: StateFlow<TtsService.TtsState> = ttsManager.state
-
-        data class SettingsState(
-            val ttsSpeed: Float = 1.0f,
-            val ttsPitch: Float = 1.0f,
-            val ttsVoice: String = "",
-            val fontSize: Float = 18f,
-            val theme: ReaderThemeOption = ReaderThemeOption.LIGHT,
-            val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
-            val dynamicColor: Boolean = true,
-            val textReplacementEnabled: Boolean = true,
-            val autoFormatEnabled: Boolean = true,
-            val pokemonLookupEnabled: Boolean = true,
-            val ttsSkipAuthorNoteEnabled: Boolean = true,
-            val ttsVolumeDoublePressEnabled: Boolean = true,
-            val customReplacements: ImmutableList<TextReplacementItem> = persistentListOf(),
-            val enabledSources: Set<String> = setOf(SourceIds.DEFAULT_SINGLE_SOURCE),
-            val prefetchChapters: Int = 0,
-            val isWikidichLoggedIn: Boolean = false,
-        )
 
         companion object {
             /** Tất cả nguồn đang hoạt động. Key phải khớp với StorySource.sourceId */
@@ -112,6 +63,41 @@ class SettingsViewModel
         }
 
         private val isWikidichLoggedInFlow = MutableStateFlow(false)
+        private val installedEnginesFlow = MutableStateFlow<ImmutableList<SystemTtsEngineInfo>>(persistentListOf())
+        private val systemVoicesFlow = MutableStateFlow<ImmutableList<TtsVoiceOption>>(persistentListOf())
+        private val isLoadingSystemVoicesFlow = MutableStateFlow(false)
+        private var voiceProbeJob: Job? = null
+
+        private data class TtsUiCatalogSnapshot(
+            val engines: ImmutableList<SystemTtsEngineInfo>,
+            val systemVoices: ImmutableList<TtsVoiceOption>,
+            val isLoadingVoices: Boolean,
+        )
+
+        private val ttsCatalogFlow =
+            combine(installedEnginesFlow, systemVoicesFlow, isLoadingSystemVoicesFlow) { engines, voices, loading ->
+                TtsUiCatalogSnapshot(engines, voices, loading)
+            }
+
+        val state: StateFlow<SettingsState> =
+            combine(
+                dataStore.data,
+                isWikidichLoggedInFlow,
+                ttsCatalogFlow,
+                vieNeuModelManager.state,
+                vieNeuModelManager.availableVoices,
+            ) { prefs, isWikidichLoggedIn, ttsCatalog, modelState, vieNeuVoices ->
+                buildSettingsState(
+                    prefs = prefs,
+                    isWikidichLoggedIn = isWikidichLoggedIn,
+                    installedEngines = ttsCatalog.engines,
+                    systemVoices = ttsCatalog.systemVoices,
+                    isLoadingSystemVoices = ttsCatalog.isLoadingVoices,
+                    vieNeuModelState = modelState,
+                    vieNeuVoices = vieNeuVoices,
+                    isNativeSeaG2pAvailable = vieNeuModelManager.isNativeG2pAvailable(),
+                )
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsState())
 
         init {
             viewModelScope.launch {
@@ -128,6 +114,14 @@ class SettingsViewModel
                     isWikidichLoggedInFlow.value = loggedIn
                 }
             }
+            loadInstalledSystemEngines()
+            vieNeuModelManager.refreshStatus()
+            viewModelScope.launch {
+                dataStore.data
+                    .map { SettingsKeys.sanitizeSystemTtsEngine(it[SettingsKeys.TTS_SYSTEM_ENGINE]) }
+                    .distinctUntilChanged()
+                    .collect { pkg -> probeSystemVoicesForEngine(pkg) }
+            }
         }
 
         fun checkAuthStatus() {
@@ -136,109 +130,110 @@ class SettingsViewModel
             }
         }
 
-        val state: StateFlow<SettingsState> =
-            combine(dataStore.data, isWikidichLoggedInFlow) { prefs, isWikidichLoggedIn ->
-                SettingsState(
-                    ttsSpeed = prefs[SettingsKeys.TTS_SPEED] ?: 1.0f,
-                    ttsPitch = prefs[SettingsKeys.TTS_PITCH] ?: 1.0f,
-                    ttsVoice = prefs[SettingsKeys.TTS_VOICE] ?: "",
-                    fontSize = prefs[SettingsKeys.FONT_SIZE] ?: 18f,
-                    theme = ReaderThemeOption.fromValue(prefs.getIntSafe(SettingsKeys.THEME, 0)),
-                    appThemeMode = AppThemeMode.fromValue(prefs.getIntSafe(SettingsKeys.APP_THEME_MODE, 0)),
-                    dynamicColor = prefs[SettingsKeys.DYNAMIC_COLOR] ?: true,
-                    textReplacementEnabled = prefs[SettingsKeys.TEXT_REPLACEMENT_ENABLED] ?: true,
-                    autoFormatEnabled = prefs[SettingsKeys.AUTO_FORMAT_ENABLED] ?: true,
-                    pokemonLookupEnabled = prefs[SettingsKeys.POKEMON_LOOKUP_ENABLED] ?: true,
-                    ttsSkipAuthorNoteEnabled = prefs[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] ?: true,
-                    ttsVolumeDoublePressEnabled = prefs[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] ?: true,
-                    customReplacements =
-                        TextReplacementHelper
-                            .parseReplacementItems(
-                                prefs[SettingsKeys.CUSTOM_REPLACEMENTS],
-                            ).toImmutableList(),
-                    enabledSources =
-                        setOf(
-                            SourceIds.resolveSingleSource(
-                                prefs[SettingsKeys.ENABLED_SOURCES],
-                            ),
-                        ),
-                    prefetchChapters = prefs.getIntSafe(SettingsKeys.PREFETCH_CHAPTERS, 0),
-                    isWikidichLoggedIn = isWikidichLoggedIn,
-                )
-            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsState())
+        fun refreshSystemTtsCatalog() {
+            loadInstalledSystemEngines()
+            probeSystemVoicesForEngine(state.value.ttsSystemEnginePackage)
+        }
 
-        fun setTtsSpeed(speed: Float) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TTS_SPEED] = speed }
+        private fun loadInstalledSystemEngines() {
+            viewModelScope.launch(Dispatchers.IO) {
+                val engines =
+                    try {
+                        systemTtsInspector.getInstalledEngines().toImmutableList()
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        Timber.w(e, "Failed loading installed System TTS engines")
+                        persistentListOf()
+                    }
+                installedEnginesFlow.value = engines
             }
         }
 
-        fun setTtsPitch(pitch: Float) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TTS_PITCH] = pitch }
-            }
+        private fun probeSystemVoicesForEngine(enginePackage: String) {
+            voiceProbeJob?.cancel()
+            voiceProbeJob =
+                viewModelScope.launch {
+                    isLoadingSystemVoicesFlow.value = true
+                    try {
+                        systemVoicesFlow.value =
+                            systemTtsInspector.getOfflineVietnameseVoices(enginePackage).toImmutableList()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.w(e, "Failed probing system TTS voices for package=%s", enginePackage)
+                        systemVoicesFlow.value = persistentListOf()
+                    } finally {
+                        isLoadingSystemVoicesFlow.value = false
+                    }
+                }
         }
+
+        private fun editPrefs(block: (MutablePreferences) -> Unit) {
+            viewModelScope.launch { dataStore.edit(block) }
+        }
+
+        fun setTtsSpeed(speed: Float) = editPrefs { it[SettingsKeys.TTS_SPEED] = speed }
+
+        fun setTtsPitch(pitch: Float) = editPrefs { it[SettingsKeys.TTS_PITCH] = pitch }
 
         fun setTtsVoice(voice: String) {
             ttsManager.setVoice(voice)
+            editPrefs { it[SettingsKeys.TTS_VOICE] = voice }
+        }
+
+        fun setTtsEngineMode(mode: TtsEngineMode) = editPrefs { it[SettingsKeys.TTS_ENGINE_MODE] = mode.storageValue }
+
+        fun setSystemTtsEngine(packageName: String) {
+            val safePackage = SettingsKeys.sanitizeSystemTtsEngine(packageName)
+            editPrefs { prefs ->
+                prefs[SettingsKeys.TTS_SYSTEM_ENGINE] = safePackage
+                prefs[SettingsKeys.TTS_VOICE] = ""
+            }
+            probeSystemVoicesForEngine(safePackage)
+        }
+
+        fun setVieNeuVoice(voiceId: String) {
+            val safe = SettingsKeys.sanitizeVieNeuVoiceId(voiceId)
+            ttsManager.setVoice(safe, TtsEngineMode.VIENEU_TURBO)
+            editPrefs { it[SettingsKeys.TTS_VIENEU_VOICE] = safe }
+        }
+
+        fun setTtsCpuThreads(threads: Int) {
+            val safe = SettingsKeys.sanitizeCpuThreads(threads)
+            editPrefs { it[SettingsKeys.TTS_CPU_THREADS] = safe }
+        }
+
+        fun startVieNeuModelDownload() = vieNeuModelManager.startDownload()
+
+        fun cancelVieNeuModelDownload() = vieNeuModelManager.cancelDownload()
+
+        fun deleteVieNeuModels() {
             viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TTS_VOICE] = voice }
+                if (ttsManager.state.value.activeEngineMode == TtsEngineMode.VIENEU_TURBO) {
+                    ttsManager.stop()
+                }
+                vieNeuModelManager.deleteModels()
+                dataStore.edit { it[SettingsKeys.TTS_ENGINE_MODE] = TtsEngineMode.SYSTEM.storageValue }
             }
         }
 
-        fun setTtsSkipAuthorNoteEnabled(enabled: Boolean) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] = enabled }
-            }
-        }
+        fun setTtsSkipAuthorNoteEnabled(enabled: Boolean) = editPrefs { it[SettingsKeys.TTS_SKIP_AUTHOR_NOTE_ENABLED] = enabled }
 
-        fun setTtsVolumeDoublePressEnabled(enabled: Boolean) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] = enabled }
-            }
-        }
+        fun setTtsVolumeDoublePressEnabled(enabled: Boolean) = editPrefs { it[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] = enabled }
 
-        fun setFontSize(size: Float) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.FONT_SIZE] = size }
-            }
-        }
+        fun setFontSize(size: Float) = editPrefs { it[SettingsKeys.FONT_SIZE] = size }
 
-        fun setTheme(theme: ReaderThemeOption) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.THEME] = theme.value }
-            }
-        }
+        fun setTheme(theme: ReaderThemeOption) = editPrefs { it[SettingsKeys.THEME] = theme.value }
 
-        fun setAppThemeMode(mode: AppThemeMode) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.APP_THEME_MODE] = mode.value }
-            }
-        }
+        fun setAppThemeMode(mode: AppThemeMode) = editPrefs { it[SettingsKeys.APP_THEME_MODE] = mode.value }
 
-        fun setDynamicColor(enabled: Boolean) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.DYNAMIC_COLOR] = enabled }
-            }
-        }
+        fun setDynamicColor(enabled: Boolean) = editPrefs { it[SettingsKeys.DYNAMIC_COLOR] = enabled }
 
-        fun setTextReplacement(enabled: Boolean) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TEXT_REPLACEMENT_ENABLED] = enabled }
-            }
-        }
+        fun setTextReplacement(enabled: Boolean) = editPrefs { it[SettingsKeys.TEXT_REPLACEMENT_ENABLED] = enabled }
 
-        fun setAutoFormat(enabled: Boolean) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.AUTO_FORMAT_ENABLED] = enabled }
-            }
-        }
+        fun setAutoFormat(enabled: Boolean) = editPrefs { it[SettingsKeys.AUTO_FORMAT_ENABLED] = enabled }
 
-        fun setPokemonLookupEnabled(enabled: Boolean) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.POKEMON_LOOKUP_ENABLED] = enabled }
-            }
-        }
+        fun setPokemonLookupEnabled(enabled: Boolean) = editPrefs { it[SettingsKeys.POKEMON_LOOKUP_ENABLED] = enabled }
 
         fun addCustomReplacement(
             from: String,
@@ -246,17 +241,10 @@ class SettingsViewModel
             caseSensitive: Boolean = false,
         ) {
             if (from.isBlank()) return
-            viewModelScope.launch {
-                dataStore.edit { prefs ->
-                    val current =
-                        TextReplacementHelper
-                            .parseReplacementItems(
-                                prefs[SettingsKeys.CUSTOM_REPLACEMENTS],
-                            ).toMutableList()
-                    current.add(TextReplacementItem(from = from, to = to, caseSensitive = caseSensitive))
-                    val json = TextReplacementHelper.serializeReplacementItems(current)
-                    prefs[SettingsKeys.CUSTOM_REPLACEMENTS] = json
-                }
+            editPrefs { prefs ->
+                val current = TextReplacementHelper.parseReplacementItems(prefs[SettingsKeys.CUSTOM_REPLACEMENTS]).toMutableList()
+                current.add(TextReplacementItem(from = from, to = to, caseSensitive = caseSensitive))
+                prefs[SettingsKeys.CUSTOM_REPLACEMENTS] = TextReplacementHelper.serializeReplacementItems(current)
             }
         }
 
@@ -268,18 +256,11 @@ class SettingsViewModel
             expected: TextReplacementItem? = null,
         ) {
             if (from.isBlank()) return
-            viewModelScope.launch {
-                dataStore.edit { prefs ->
-                    val current =
-                        TextReplacementHelper
-                            .parseReplacementItems(
-                                prefs[SettingsKeys.CUSTOM_REPLACEMENTS],
-                            ).toMutableList()
-                    if (index in current.indices && (expected == null || current[index] == expected)) {
-                        current[index] = TextReplacementItem(from = from, to = to, caseSensitive = caseSensitive)
-                        val json = TextReplacementHelper.serializeReplacementItems(current)
-                        prefs[SettingsKeys.CUSTOM_REPLACEMENTS] = json
-                    }
+            editPrefs { prefs ->
+                val current = TextReplacementHelper.parseReplacementItems(prefs[SettingsKeys.CUSTOM_REPLACEMENTS]).toMutableList()
+                if (index in current.indices && (expected == null || current[index] == expected)) {
+                    current[index] = TextReplacementItem(from = from, to = to, caseSensitive = caseSensitive)
+                    prefs[SettingsKeys.CUSTOM_REPLACEMENTS] = TextReplacementHelper.serializeReplacementItems(current)
                 }
             }
         }
@@ -288,41 +269,26 @@ class SettingsViewModel
             index: Int,
             expected: TextReplacementItem? = null,
         ) {
-            viewModelScope.launch {
-                dataStore.edit { prefs ->
-                    val current =
-                        TextReplacementHelper
-                            .parseReplacementItems(
-                                prefs[SettingsKeys.CUSTOM_REPLACEMENTS],
-                            ).toMutableList()
-                    if (index in current.indices && (expected == null || current[index] == expected)) {
-                        current.removeAt(index)
-                        val json = TextReplacementHelper.serializeReplacementItems(current)
-                        prefs[SettingsKeys.CUSTOM_REPLACEMENTS] = json
-                    }
+            editPrefs { prefs ->
+                val current = TextReplacementHelper.parseReplacementItems(prefs[SettingsKeys.CUSTOM_REPLACEMENTS]).toMutableList()
+                if (index in current.indices && (expected == null || current[index] == expected)) {
+                    current.removeAt(index)
+                    prefs[SettingsKeys.CUSTOM_REPLACEMENTS] = TextReplacementHelper.serializeReplacementItems(current)
                 }
             }
         }
 
         fun selectSource(sourceId: String) {
             if (sourceId !in ALL_SOURCES) return
-            viewModelScope.launch {
-                dataStore.edit { prefs ->
-                    prefs[SettingsKeys.ENABLED_SOURCES] = sourceId
-                    prefs[SettingsKeys.IS_WIKIDICH_MIGRATED] = true
-                }
+            editPrefs { prefs ->
+                prefs[SettingsKeys.ENABLED_SOURCES] = sourceId
+                prefs[SettingsKeys.IS_WIKIDICH_MIGRATED] = true
             }
         }
 
-        fun toggleSource(sourceId: String) {
-            selectSource(sourceId)
-        }
+        fun toggleSource(sourceId: String) = selectSource(sourceId)
 
-        fun setPrefetchChapters(count: Int) {
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.PREFETCH_CHAPTERS] = count }
-            }
-        }
+        fun setPrefetchChapters(count: Int) = editPrefs { it[SettingsKeys.PREFETCH_CHAPTERS] = count }
 
         // ── Backup / Restore ──
 
@@ -335,28 +301,7 @@ class SettingsViewModel
         internal fun mapBackupErrorMessage(
             isExport: Boolean,
             error: Throwable,
-        ): String {
-            val msg = error.message?.trim().orEmpty()
-            val isKnownVietnameseMessage =
-                (error is IllegalArgumentException || error is IllegalStateException) &&
-                    msg.isNotEmpty() &&
-                    (
-                        msg.startsWith("Tệp sao lưu") ||
-                            msg.startsWith("File backup") ||
-                            msg.startsWith("Phiên bản") ||
-                            msg.startsWith("Đường dẫn") ||
-                            msg.startsWith("Dữ liệu") ||
-                            msg.startsWith("Chương ") ||
-                            msg.startsWith("Tổng dung lượng") ||
-                            msg.startsWith("Không thể")
-                    )
-            if (isKnownVietnameseMessage) return msg
-            return if (isExport) {
-                "Không thể sao lưu dữ liệu. Vui lòng kiểm tra dung lượng bộ nhớ và thử lại."
-            } else {
-                "Không thể khôi phục dữ liệu. Tệp sao lưu không hợp lệ hoặc bị hỏng."
-            }
-        }
+        ): String = resolveBackupErrorMessage(isExport = isExport, error = error)
 
         fun exportBackup(
             uri: Uri,
@@ -369,9 +314,7 @@ class SettingsViewModel
                         context.contentResolver.openOutputStream(uri)
                             ?: throw IllegalStateException("Không thể mở file để ghi")
                     outputStream.use { stream ->
-                        backupRepository.exportBackup(stream) { progress ->
-                            _backupProgressText.value = progress
-                        }
+                        backupRepository.exportBackup(stream) { progress -> _backupProgressText.value = progress }
                     }
                     _backupState.value = BackupState.Success("Sao lưu thành công!")
                 } catch (e: Exception) {
@@ -393,9 +336,7 @@ class SettingsViewModel
                         context.contentResolver.openInputStream(uri)
                             ?: throw IllegalStateException("Không thể mở file backup")
                     inputStream.use { stream ->
-                        backupRepository.importBackup(stream) { progress ->
-                            _backupProgressText.value = progress
-                        }
+                        backupRepository.importBackup(stream) { progress -> _backupProgressText.value = progress }
                     }
                     _backupState.value = BackupState.Success("Khôi phục thành công!")
                 } catch (e: Exception) {
@@ -420,10 +361,7 @@ class SettingsViewModel
             val appContext = context.applicationContext
             viewModelScope.launch {
                 try {
-                    _crashLogs.value =
-                        withContext(Dispatchers.IO) {
-                            CrashHandler.getCrashLogs(appContext)
-                        }
+                    _crashLogs.value = withContext(Dispatchers.IO) { CrashHandler.getCrashLogs(appContext) }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Timber.e(e, "Failed to load crash logs")
@@ -435,9 +373,7 @@ class SettingsViewModel
             val appContext = context.applicationContext
             viewModelScope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
-                        CrashHandler.clearCrashLogs(appContext)
-                    }
+                    withContext(Dispatchers.IO) { CrashHandler.clearCrashLogs(appContext) }
                     _crashLogs.value = emptyList()
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e

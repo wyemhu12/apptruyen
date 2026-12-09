@@ -23,8 +23,20 @@ class SettingsViewModelTest {
     private lateinit var backupRepository: BackupRepository
     private lateinit var authRepository: com.personal.apptruyen.data.repository.ISourceAuthRepository
     private lateinit var ttsManager: com.personal.apptruyen.tts.TtsManager
+    private lateinit var systemTtsInspector: com.personal.apptruyen.tts.ISystemTtsInspector
+    private lateinit var vieNeuModelManager: com.personal.apptruyen.tts.vieneu.IVieNeuModelManager
     private lateinit var viewModel: SettingsViewModel
     private val dispatcher = UnconfinedTestDispatcher()
+
+    private fun createViewModel(): SettingsViewModel =
+        SettingsViewModel(
+            dataStore = dataStore,
+            backupRepository = backupRepository,
+            authRepository = authRepository,
+            ttsManager = ttsManager,
+            systemTtsInspector = systemTtsInspector,
+            vieNeuModelManager = vieNeuModelManager,
+        )
 
     @BeforeEach
     fun setup() {
@@ -33,11 +45,22 @@ class SettingsViewModelTest {
         backupRepository = mockk(relaxed = true)
         authRepository = mockk(relaxed = true)
         ttsManager = mockk(relaxed = true)
+        systemTtsInspector = mockk(relaxed = true)
+        vieNeuModelManager = mockk(relaxed = true)
         every { ttsManager.state } returns
             kotlinx.coroutines.flow.MutableStateFlow(
                 com.personal.apptruyen.tts.TtsService
                     .TtsState(),
             )
+        every { systemTtsInspector.getInstalledEngines() } returns emptyList()
+        coEvery { systemTtsInspector.getOfflineVietnameseVoices(any()) } returns emptyList()
+        every { vieNeuModelManager.state } returns
+            kotlinx.coroutines.flow.MutableStateFlow(
+                com.personal.apptruyen.tts.vieneu.VieNeuModelDownloadState.NotDownloaded,
+            )
+        every { vieNeuModelManager.availableVoices } returns
+            kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+        every { vieNeuModelManager.isNativeG2pAvailable() } returns false
         coEvery { authRepository.isLoggedIn(any()) } returns false
         every { authRepository.getAuthState(any()) } answers {
             kotlinx.coroutines.flow.MutableStateFlow(authRepository.isLoggedIn(firstArg()))
@@ -56,7 +79,7 @@ class SettingsViewModelTest {
             val prefs = preferencesOf()
             every { dataStore.data } returns flowOf(prefs)
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             val state = viewModel.state.first()
 
             assertEquals(1.0f, state.ttsSpeed, 0.01f)
@@ -85,7 +108,7 @@ class SettingsViewModelTest {
                 )
             every { dataStore.data } returns flowOf(customPrefs)
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             val state = viewModel.state.first()
 
             assertEquals(1.5f, state.ttsSpeed, 0.01f)
@@ -104,7 +127,7 @@ class SettingsViewModelTest {
             coEvery { authRepository.isLoggedIn("wikidich") } returns true
             every { dataStore.data } returns flowOf(preferencesOf())
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             val state = viewModel.state.first()
@@ -113,7 +136,7 @@ class SettingsViewModelTest {
 
     @Test
     fun `SettingsState default constructor has correct defaults`() {
-        val defaultState = SettingsViewModel.SettingsState()
+        val defaultState = SettingsState()
         assertEquals(1.0f, defaultState.ttsSpeed, 0.01f)
         assertEquals(18f, defaultState.fontSize, 0.01f)
         assertEquals(AppThemeMode.SYSTEM, defaultState.appThemeMode)
@@ -124,7 +147,7 @@ class SettingsViewModelTest {
     fun `mapBackupErrorMessage hides raw English exception message and returns Vietnamese error`() =
         runTest {
             every { dataStore.data } returns flowOf(preferencesOf())
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
 
             val rawException = java.io.IOException("Unexpected EOF at offset 128 in stream")
             assertEquals(
@@ -154,7 +177,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             val initialState = viewModel.state.first()
             assertEquals(setOf("sstruyen"), initialState.enabledSources)
             assertEquals(1, initialState.enabledSources.size)
@@ -229,7 +252,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             assertEquals(setOf("sstruyen"), viewModel.state.first().enabledSources)
 
             viewModel.selectSource("wikidich")
@@ -271,7 +294,7 @@ class SettingsViewModelTest {
             coEvery { authRepository.isLoggedIn("wikidich") } answers { authFlow.value }
             every { dataStore.data } returns flowOf(preferencesOf())
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             assertFalse(viewModel.state.first().isWikidichLoggedIn)
 
             authFlow.value = true
@@ -298,7 +321,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             val itemA =
                 com.personal.apptruyen.util
                     .TextReplacementItem("Mây tía", "Tử Vân", false)
@@ -374,7 +397,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             // Default is true
@@ -439,7 +462,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             viewModel.setTtsVoice("vi-vn-x-gda-local")
             advanceUntilIdle()
 
@@ -462,7 +485,7 @@ class SettingsViewModelTest {
                 updated
             }
 
-            viewModel = SettingsViewModel(dataStore, backupRepository, authRepository, ttsManager)
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             // Default is true
@@ -488,5 +511,114 @@ class SettingsViewModelTest {
             advanceUntilIdle()
 
             assertTrue(viewModel.state.first().ttsVolumeDoublePressEnabled)
+        }
+
+    @Test
+    fun `TC-01 setSystemTtsEngine persists package, clears stale TTS_VOICE, and reloads voices without starting TtsService`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(SettingsKeys.TTS_VOICE to "old-google-voice"),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+            val sherpaVoices =
+                listOf(
+                    com.personal.apptruyen.tts
+                        .TtsVoiceOption("sherpa-vi-1", "Sherpa Việt 1"),
+                )
+            coEvery {
+                systemTtsInspector.getOfflineVietnameseVoices("com.k2fsa.sherpa.onnx.tts.engine")
+            } returns sherpaVoices
+
+            viewModel = createViewModel()
+            viewModel.setSystemTtsEngine("com.k2fsa.sherpa.onnx.tts.engine")
+            advanceUntilIdle()
+
+            val currentState = viewModel.state.first()
+            assertEquals("com.k2fsa.sherpa.onnx.tts.engine", currentState.ttsSystemEnginePackage)
+            assertEquals("", currentState.ttsVoice)
+            assertEquals(sherpaVoices, currentState.systemTtsVoices)
+            coVerify(atLeast = 1) {
+                systemTtsInspector.getOfflineVietnameseVoices("com.k2fsa.sherpa.onnx.tts.engine")
+            }
+            verify(exactly = 0) { ttsManager.play() }
+        }
+
+    @Test
+    fun `TC-03 setTtsCpuThreads clamps to allowed 2 4 6 and setVieNeuVoice isolates TTS_VIENEU_VOICE`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(SettingsKeys.TTS_VOICE to "vi-vn-x-gda-local"),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            viewModel = createViewModel()
+
+            viewModel.setTtsCpuThreads(2)
+            advanceUntilIdle()
+            assertEquals(2, viewModel.state.first().ttsCpuThreads)
+
+            viewModel.setTtsCpuThreads(6)
+            advanceUntilIdle()
+            assertEquals(6, viewModel.state.first().ttsCpuThreads)
+
+            viewModel.setTtsCpuThreads(99)
+            advanceUntilIdle()
+            assertEquals(4, viewModel.state.first().ttsCpuThreads)
+
+            viewModel.setVieNeuVoice("ngoc_huyen_pro")
+            advanceUntilIdle()
+            verify(exactly = 1) {
+                ttsManager.setVoice("ngoc_huyen_pro", com.personal.apptruyen.tts.TtsEngineMode.VIENEU_TURBO)
+            }
+            assertEquals("ngoc_huyen_pro", viewModel.state.first().ttsVieNeuVoice)
+            // System TTS voice stays untouched
+            assertEquals("vi-vn-x-gda-local", viewModel.state.first().ttsVoice)
+        }
+
+    @Test
+    fun `deleteVieNeuModels stops active VieNeu playback, deletes files, and switches mode back to SYSTEM`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(SettingsKeys.TTS_ENGINE_MODE to "vieneu_turbo"),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+            every { ttsManager.state } returns
+                kotlinx.coroutines.flow.MutableStateFlow(
+                    com.personal.apptruyen.tts.TtsService.TtsState(
+                        activeEngineMode = com.personal.apptruyen.tts.TtsEngineMode.VIENEU_TURBO,
+                    ),
+                )
+
+            viewModel = createViewModel()
+            viewModel.deleteVieNeuModels()
+            advanceUntilIdle()
+
+            verify(exactly = 1) { ttsManager.stop() }
+            coVerify(exactly = 1) { vieNeuModelManager.deleteModels() }
+            assertEquals(
+                com.personal.apptruyen.tts.TtsEngineMode.SYSTEM,
+                viewModel.state.first().ttsEngineMode,
+            )
         }
 }

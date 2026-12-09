@@ -1356,4 +1356,62 @@ class ReaderViewModelTest {
                 ttsManager.updateContentPreservingState(filteredText, "Chương 1", 0, setOf(0))
             }
         }
+
+    @Test
+    fun `TC-02 SetTtsVoice isolates System vs VieNeu voice routing when unbound and after runtime fallback`() =
+        runTest {
+            val prefsFlow =
+                MutableStateFlow<Preferences>(
+                    preferencesOf(
+                        SettingsKeys.TTS_ENGINE_MODE to "vieneu_turbo",
+                        SettingsKeys.TTS_VOICE to "vi-vn-x-gda-local",
+                        SettingsKeys.TTS_VIENEU_VOICE to "minh_quan_pro",
+                    ),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            // Start with unbound TtsManager (isInitialized = false, default activeEngineMode = SYSTEM)
+            val ttsStateFlow = MutableStateFlow(TtsService.TtsState(isInitialized = false))
+            every { ttsManager.state } returns ttsStateFlow
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Nội dung chương 1", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            // Must NOT replay System TTS_VOICE onto VieNeu on load
+            verify(exactly = 0) { ttsManager.setVoice("vi-vn-x-gda-local") }
+            verify(exactly = 1) {
+                ttsManager.setVoice("minh_quan_pro", com.personal.apptruyen.tts.TtsEngineMode.VIENEU_TURBO)
+            }
+
+            // 1. Unbound selection while configured mode is VIENEU_TURBO -> writes TTS_VIENEU_VOICE only
+            viewModel.onIntent(ReaderIntent.SetTtsVoice("ngoc_huyen_pro"))
+            advanceUntilIdle()
+            assertEquals("ngoc_huyen_pro", prefsFlow.value[SettingsKeys.TTS_VIENEU_VOICE])
+            assertEquals("vi-vn-x-gda-local", prefsFlow.value[SettingsKeys.TTS_VOICE])
+            verify(exactly = 1) {
+                ttsManager.setVoice("ngoc_huyen_pro", com.personal.apptruyen.tts.TtsEngineMode.VIENEU_TURBO)
+            }
+
+            // 2. Runtime fallback (isInitialized = true, activeEngineMode = SYSTEM) -> writes TTS_VOICE only
+            ttsStateFlow.value =
+                TtsService.TtsState(
+                    isInitialized = true,
+                    configuredEngineMode = com.personal.apptruyen.tts.TtsEngineMode.VIENEU_TURBO,
+                    activeEngineMode = com.personal.apptruyen.tts.TtsEngineMode.SYSTEM,
+                )
+            viewModel.onIntent(ReaderIntent.SetTtsVoice("vi-vn-x-gdb-local"))
+            advanceUntilIdle()
+
+            assertEquals("vi-vn-x-gdb-local", prefsFlow.value[SettingsKeys.TTS_VOICE])
+            assertEquals("ngoc_huyen_pro", prefsFlow.value[SettingsKeys.TTS_VIENEU_VOICE])
+            verify(exactly = 1) { ttsManager.setVoice("vi-vn-x-gdb-local") }
+        }
 }

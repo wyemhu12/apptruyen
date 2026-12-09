@@ -16,8 +16,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
@@ -31,7 +29,17 @@ import androidx.media3.session.MediaSessionService
 import com.personal.apptruyen.MainActivity
 import com.personal.apptruyen.R
 import com.personal.apptruyen.data.local.SettingsKeys
+import com.personal.apptruyen.data.local.getIntSafe
+import com.personal.apptruyen.di.ApplicationScope
+import com.personal.apptruyen.tts.vieneu.AudioTrackStreamPlayer
+import com.personal.apptruyen.tts.vieneu.ISeaG2pPhonemizer
+import com.personal.apptruyen.tts.vieneu.IVieNeuModelManager
+import com.personal.apptruyen.tts.vieneu.IVieNeuSynthesizer
+import com.personal.apptruyen.tts.vieneu.VieNeuTtsBackend
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,7 +74,12 @@ class TtsService : MediaSessionService() {
         val errorMessage: String? = null,
         val chapterTitle: String = "",
         val availableVoices: List<String> = emptyList(),
+        val availableVoiceOptions: ImmutableList<TtsVoiceOption> = persistentListOf(),
         val currentVoiceName: String = "",
+        val configuredEngineMode: TtsEngineMode = TtsEngineMode.SYSTEM,
+        val activeEngineMode: TtsEngineMode = TtsEngineMode.SYSTEM,
+        val activeSystemEnginePackage: String = "",
+        val isEngineLoading: Boolean = false,
     )
 
     /**
@@ -90,6 +103,19 @@ class TtsService : MediaSessionService() {
     @Inject
     lateinit var dataStore: DataStore<Preferences>
 
+    @Inject
+    lateinit var vieNeuModelManager: IVieNeuModelManager
+
+    @Inject
+    lateinit var vieNeuSynthesizer: IVieNeuSynthesizer
+
+    @Inject
+    lateinit var seaG2pPhonemizer: ISeaG2pPhonemizer
+
+    @Inject
+    @ApplicationScope
+    lateinit var appScope: CoroutineScope
+
     private val binder = TtsBinder()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -100,7 +126,19 @@ class TtsService : MediaSessionService() {
             onTimeout = { handleAutoAdvanceTimeout() },
         )
 
-    private var tts: TextToSpeech? = null
+    private var activeBackend: TtsEngineBackend? = null
+    private var systemBackend: SystemTtsBackend? = null
+    private var vieNeuBackend: VieNeuTtsBackend? = null
+    private var audioTrackStreamPlayer: AudioTrackStreamPlayer? = null
+    private var activeFallbackNotice: String? = null
+
+    private var configuredMode: TtsEngineMode = TtsEngineMode.SYSTEM
+    private var configuredSystemEnginePackage: String = ""
+    private var configuredSystemVoice: String = ""
+    private var configuredVieNeuVoice: String = SettingsKeys.DEFAULT_VIENEU_VOICE
+    private var configuredCpuThreads: Int = SettingsKeys.DEFAULT_TTS_CPU_THREADS
+    private var isEngineHydrated: Boolean = false
+
     private var paragraphs: List<String> = emptyList()
     private var skippedParagraphIndices: Set<Int> = emptySet()
     private var currentIndex = 0
@@ -144,7 +182,7 @@ class TtsService : MediaSessionService() {
     private var pendingPlayOnInit = false
     private var pendingSpeed: Float? = null
     private var pendingPitch: Float? = null
-    private var pendingVoice: String? = null
+    private var pendingVoice: Pair<TtsEngineMode, String>? = null
 
     inner class TtsBinder : Binder() {
         fun getService(): TtsService = this@TtsService
@@ -203,7 +241,7 @@ class TtsService : MediaSessionService() {
         setupMediaSession()
         registerScreenStateReceiver()
         observeVolumeDoublePressSetting()
-        initTts()
+        observeTtsEngineConfig()
     }
 
     private fun registerScreenStateReceiver() {
@@ -269,147 +307,330 @@ class TtsService : MediaSessionService() {
             release()
         }
         mediaSession = null
-        tts?.stop()
-        tts?.shutdown()
+        vieNeuBackend?.shutdown()
+        vieNeuBackend = null
+        audioTrackStreamPlayer?.release()
+        audioTrackStreamPlayer = null
+        systemBackend?.shutdown()
+        systemBackend = null
+        activeBackend = null
+        if (::vieNeuSynthesizer.isInitialized && ::seaG2pPhonemizer.isInitialized && ::appScope.isInitialized) {
+            val synthGen = vieNeuSynthesizer.currentLoadGeneration()
+            val g2pGen = seaG2pPhonemizer.currentSessionGeneration()
+            appScope.launch(Dispatchers.IO) {
+                vieNeuSynthesizer.unloadIfGenerationMatches(synthGen)
+                seaG2pPhonemizer.closeIfGenerationMatches(g2pGen)
+            }
+        }
         super.onDestroy()
     }
 
-    // ============ TTS Engine ============
+    // ============ TTS Engine Strategy & Hydration ============
 
-    private fun initTts() {
-        tts =
-            TextToSpeech(applicationContext) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val viLocale =
-                        Locale
-                            .Builder()
-                            .setLanguage("vi")
-                            .setRegion("VN")
-                            .build()
-                    val result = tts?.setLanguage(viLocale)
-                    val hasVi =
-                        result != TextToSpeech.LANG_MISSING_DATA &&
-                            result != TextToSpeech.LANG_NOT_SUPPORTED
+    private data class TtsEngineConfigSnapshot(
+        val mode: TtsEngineMode,
+        val systemEnginePackage: String,
+        val systemVoice: String,
+        val vieNeuVoice: String,
+        val cpuThreads: Int,
+        val speed: Float,
+        val pitch: Float,
+    )
 
-                    val viVoices =
-                        try {
-                            tts
-                                ?.voices
-                                ?.filter { voice ->
-                                    voice.locale.language == "vi" && !voice.isNetworkConnectionRequired
-                                }?.map { it.name }
-                                ?.sorted() ?: emptyList()
-                        } catch (_: Exception) {
-                            emptyList()
+    private fun observeTtsEngineConfig() {
+        if (!::dataStore.isInitialized) {
+            activateBackend(TtsEngineMode.SYSTEM, isRuntimeSwitch = false)
+            return
+        }
+        serviceScope.launch {
+            dataStore.data
+                .map { prefs ->
+                    TtsEngineConfigSnapshot(
+                        mode = TtsEngineMode.fromStorage(prefs[SettingsKeys.TTS_ENGINE_MODE]),
+                        systemEnginePackage = SettingsKeys.sanitizeSystemTtsEngine(prefs[SettingsKeys.TTS_SYSTEM_ENGINE]),
+                        systemVoice = prefs[SettingsKeys.TTS_VOICE].orEmpty(),
+                        vieNeuVoice = SettingsKeys.sanitizeVieNeuVoiceId(prefs[SettingsKeys.TTS_VIENEU_VOICE]),
+                        cpuThreads =
+                            SettingsKeys.sanitizeCpuThreads(
+                                prefs.getIntSafe(
+                                    SettingsKeys.TTS_CPU_THREADS,
+                                    SettingsKeys.DEFAULT_TTS_CPU_THREADS,
+                                ),
+                            ),
+                        speed = (prefs[SettingsKeys.TTS_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
+                        pitch = (prefs[SettingsKeys.TTS_PITCH] ?: 1.0f).coerceIn(0.5f, 2.0f),
+                    )
+                }.distinctUntilChanged()
+                .collect { cfg ->
+                    if (!isEngineHydrated) {
+                        // Initial hydration: never call stop() and preserve pendingPlayOnInit / pendingSpeed / pendingPitch / pendingVoice
+                        isEngineHydrated = true
+                        configuredMode = cfg.mode
+                        configuredSystemEnginePackage = cfg.systemEnginePackage
+                        configuredSystemVoice = cfg.systemVoice
+                        configuredVieNeuVoice = cfg.vieNeuVoice
+                        configuredCpuThreads = cfg.cpuThreads
+                        if (pendingSpeed == null) {
+                            _state.value = _state.value.copy(speed = cfg.speed)
                         }
+                        if (pendingPitch == null) {
+                            _state.value = _state.value.copy(pitch = cfg.pitch)
+                        }
+                        activateBackend(cfg.mode, isRuntimeSwitch = false)
+                        return@collect
+                    }
 
-                    val currentVoice = tts?.voice?.name ?: ""
+                    val modeChanged = cfg.mode != configuredMode
+                    val sysEngineChanged = cfg.systemEnginePackage != configuredSystemEnginePackage
+                    val threadsChanged = cfg.cpuThreads != configuredCpuThreads
+                    val sysVoiceChanged = cfg.systemVoice != configuredSystemVoice
+                    val vieNeuVoiceChanged = cfg.vieNeuVoice != configuredVieNeuVoice
+
+                    configuredMode = cfg.mode
+                    configuredSystemEnginePackage = cfg.systemEnginePackage
+                    configuredSystemVoice = cfg.systemVoice
+                    configuredVieNeuVoice = cfg.vieNeuVoice
+                    configuredCpuThreads = cfg.cpuThreads
+
+                    if (modeChanged || (cfg.mode == TtsEngineMode.SYSTEM && sysEngineChanged)) {
+                        activeFallbackNotice = null
+                        stop()
+                        activateBackend(cfg.mode, isRuntimeSwitch = true)
+                        return@collect
+                    }
+
+                    if (threadsChanged) {
+                        vieNeuBackend?.setCpuThreads(cfg.cpuThreads)
+                    }
+                    if (vieNeuVoiceChanged && _state.value.activeEngineMode == TtsEngineMode.VIENEU_TURBO) {
+                        setVoice(cfg.vieNeuVoice, TtsEngineMode.VIENEU_TURBO)
+                    }
+                    if (sysVoiceChanged && _state.value.activeEngineMode == TtsEngineMode.SYSTEM) {
+                        setVoice(cfg.systemVoice, TtsEngineMode.SYSTEM)
+                    }
+                }
+        }
+    }
+
+    private fun activateBackend(
+        targetMode: TtsEngineMode,
+        isRuntimeSwitch: Boolean,
+    ) {
+        if (isRuntimeSwitch) {
+            pendingPlayOnInit = false
+        }
+        teardownActiveBackend()
+
+        _state.value =
+            _state.value.copy(
+                isInitialized = false,
+                isEngineLoading = true,
+                configuredEngineMode = configuredMode,
+                activeEngineMode = targetMode,
+                activeSystemEnginePackage = if (targetMode == TtsEngineMode.SYSTEM) configuredSystemEnginePackage else "",
+                errorMessage = activeFallbackNotice,
+            )
+
+        val callbacks = createBackendCallbacks(targetMode)
+        val initialSpeed = (pendingSpeed ?: _state.value.speed).coerceIn(0.5f, 2.0f)
+        val initialPitch = (pendingPitch ?: _state.value.pitch).coerceIn(0.5f, 2.0f)
+
+        when (targetMode) {
+            TtsEngineMode.VIENEU_TURBO -> {
+                if (!::vieNeuModelManager.isInitialized ||
+                    !::vieNeuSynthesizer.isInitialized ||
+                    !::seaG2pPhonemizer.isInitialized
+                ) {
+                    handleBackendFallbackToSystem(
+                        "Bộ đọc VieNeu-TTS chưa sẵn sàng. Đã tự động chuyển sang bộ đọc hệ thống.",
+                    )
+                    return
+                }
+                val player = AudioTrackStreamPlayer()
+                audioTrackStreamPlayer = player
+                val backend =
+                    VieNeuTtsBackend(
+                        modelManager = vieNeuModelManager,
+                        synthesizer = vieNeuSynthesizer,
+                        phonemizer = seaG2pPhonemizer,
+                        audioPlayer = player,
+                        serviceScope = serviceScope,
+                    ).apply {
+                        setCpuThreads(configuredCpuThreads)
+                        setSpeed(initialSpeed)
+                        setPitch(initialPitch)
+                        setVoice(configuredVieNeuVoice)
+                    }
+                vieNeuBackend = backend
+                activeBackend = backend
+                backend.initialize(callbacks)
+            }
+            TtsEngineMode.SYSTEM -> {
+                val backend =
+                    SystemTtsBackend(applicationContext).apply {
+                        setEnginePackage(configuredSystemEnginePackage)
+                        setSpeed(initialSpeed)
+                        setPitch(initialPitch)
+                        if (configuredSystemVoice.isNotBlank()) {
+                            setVoice(configuredSystemVoice)
+                        }
+                    }
+                systemBackend = backend
+                activeBackend = backend
+                backend.initialize(callbacks)
+            }
+        }
+    }
+
+    private fun teardownActiveBackend() {
+        vieNeuBackend?.shutdown()
+        vieNeuBackend = null
+        audioTrackStreamPlayer?.release()
+        audioTrackStreamPlayer = null
+        systemBackend?.shutdown()
+        systemBackend = null
+        activeBackend = null
+    }
+
+    private fun handleBackendFallbackToSystem(fallbackMessage: String) {
+        activeFallbackNotice = fallbackMessage
+        val shouldResumePlay = pendingPlayOnInit || _state.value.isPlaying
+        pendingPlayOnInit = shouldResumePlay
+        activateBackend(TtsEngineMode.SYSTEM, isRuntimeSwitch = false)
+    }
+
+    private fun createBackendCallbacks(backendMode: TtsEngineMode): TtsEngineCallbacks =
+        object : TtsEngineCallbacks {
+            override fun onReady(
+                hasVietnameseVoice: Boolean,
+                availableVoices: List<TtsVoiceOption>,
+                currentVoiceId: String,
+                errorMessage: String?,
+            ) {
+                mainHandler.post {
+                    if (activeBackend?.mode != backendMode) return@post
+
                     val initialSpeed = (pendingSpeed ?: _state.value.speed).coerceIn(0.5f, 2.0f)
                     pendingSpeed = null
-                    tts?.setSpeechRate(initialSpeed)
+                    activeBackend?.setSpeed(initialSpeed)
+
                     val initialPitch = (pendingPitch ?: _state.value.pitch).coerceIn(0.5f, 2.0f)
                     pendingPitch = null
-                    tts?.setPitch(initialPitch)
+                    activeBackend?.setPitch(initialPitch)
+
+                    val voiceOptions = availableVoices.toImmutableList()
+                    val resolvedError = errorMessage ?: activeFallbackNotice
 
                     _state.value =
                         _state.value.copy(
                             isInitialized = true,
-                            hasVietnameseVoice = hasVi,
-                            errorMessage = if (!hasVi) "Thiết bị chưa cài giọng đọc tiếng Việt." else null,
-                            availableVoices = viVoices,
-                            currentVoiceName = currentVoice,
+                            isEngineLoading = false,
+                            hasVietnameseVoice = hasVietnameseVoice,
+                            errorMessage = resolvedError,
+                            availableVoices = availableVoices.map { it.id },
+                            availableVoiceOptions = voiceOptions,
+                            currentVoiceName = currentVoiceId,
                             speed = initialSpeed,
                             pitch = initialPitch,
+                            configuredEngineMode = configuredMode,
+                            activeEngineMode = backendMode,
+                            activeSystemEnginePackage =
+                                if (backendMode == TtsEngineMode.SYSTEM) {
+                                    systemBackend?.activeEnginePackage().orEmpty()
+                                } else {
+                                    ""
+                                },
                         )
 
-                    pendingVoice?.let {
-                        setVoice(it)
+                    pendingVoice?.let { (queuedMode, queuedVoice) ->
                         pendingVoice = null
+                        if (queuedMode == backendMode) {
+                            setVoice(queuedVoice, queuedMode)
+                        }
                     }
 
                     if (pendingPlayOnInit && paragraphs.isNotEmpty()) {
                         pendingPlayOnInit = false
                         speakCurrent()
                     }
-
-                    tts?.setOnUtteranceProgressListener(
-                        object : UtteranceProgressListener() {
-                            override fun onStart(utteranceId: String?) {
-                                mainHandler.post {
-                                    _state.value = _state.value.copy(isPlaying = true, isPaused = false)
-                                    syncPlayerState()
-                                }
-                            }
-
-                            override fun onDone(utteranceId: String?) {
-                                mainHandler.post {
-                                    if (!TtsPlaybackStateMachine.shouldProcessUtteranceDone(
-                                            utteranceId = utteranceId,
-                                            currentParagraphIndex = currentIndex,
-                                            isPlaying = _state.value.isPlaying,
-                                        )
-                                    ) {
-                                        Timber.d(
-                                            "Ignoring stale TTS onDone(utteranceId=%s, currentIndex=%d, isPlaying=%b)",
-                                            utteranceId,
-                                            currentIndex,
-                                            _state.value.isPlaying,
-                                        )
-                                        return@post
-                                    }
-                                    val nextIndex =
-                                        TtsPlaybackStateMachine.findNextSpeakableIndex(
-                                            fromIndex = currentIndex + 1,
-                                            totalParagraphs = paragraphs.size,
-                                            skippedIndices = skippedParagraphIndices,
-                                        )
-                                    if (nextIndex != null) {
-                                        currentIndex = nextIndex
-                                        _state.value = _state.value.copy(currentParagraph = currentIndex)
-                                        syncPlayerState()
-                                        speakCurrent()
-                                    } else {
-                                        // Đọc xong đoạn cuối:
-                                        // 1. Tầng App đặt isPlaying = false để ReaderViewModel kích hoạt autoNextChapter()
-                                        // 2. Tầng StateMachine + TtsPlayer giữ BufferingAutoAdvance (STATE_BUFFERING, playWhenReady = true)
-                                        //    và duy trì WakeLock + AudioFocus trong tối đa 10s
-                                        finishChapterForAutoAdvance()
-                                    }
-                                }
-                            }
-
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(utteranceId: String?) {
-                                mainHandler.post {
-                                    if (!stateMachine.isActiveOrBuffering && !_state.value.isPlaying) {
-                                        Timber.d("Ignoring TTS onError(%s) while not active/playing", utteranceId)
-                                        return@post
-                                    }
-                                    Timber.e("TTS error at paragraph $currentIndex (utterance=%s)", utteranceId)
-                                    stateMachine.onStopRequested()
-                                    stopSilentPlayer()
-                                    abandonAudioFocus()
-                                    releaseWakeLock()
-                                    _state.value =
-                                        _state.value.copy(
-                                            isPlaying = false,
-                                            isPaused = false,
-                                            errorMessage = "Lỗi khi đọc",
-                                        )
-                                    syncPlayerState()
-                                }
-                            }
-                        },
-                    )
-                } else {
-                    _state.value =
-                        _state.value.copy(
-                            isInitialized = false,
-                            errorMessage = "Không thể khởi tạo TTS.",
-                        )
                 }
             }
-    }
+
+            override fun onStart(utteranceId: String) {
+                mainHandler.post {
+                    if (activeBackend?.mode != backendMode) return@post
+                    _state.value = _state.value.copy(isPlaying = true, isPaused = false)
+                    syncPlayerState()
+                }
+            }
+
+            override fun onDone(utteranceId: String) {
+                mainHandler.post {
+                    if (activeBackend?.mode != backendMode) return@post
+                    if (!TtsPlaybackStateMachine.shouldProcessUtteranceDone(
+                            utteranceId = utteranceId,
+                            currentParagraphIndex = currentIndex,
+                            isPlaying = _state.value.isPlaying,
+                        )
+                    ) {
+                        Timber.d(
+                            "Ignoring stale TTS onDone(utteranceId=%s, currentIndex=%d, isPlaying=%b)",
+                            utteranceId,
+                            currentIndex,
+                            _state.value.isPlaying,
+                        )
+                        return@post
+                    }
+                    val nextIndex =
+                        TtsPlaybackStateMachine.findNextSpeakableIndex(
+                            fromIndex = currentIndex + 1,
+                            totalParagraphs = paragraphs.size,
+                            skippedIndices = skippedParagraphIndices,
+                        )
+                    if (nextIndex != null) {
+                        currentIndex = nextIndex
+                        _state.value = _state.value.copy(currentParagraph = currentIndex)
+                        syncPlayerState()
+                        speakCurrent()
+                    } else {
+                        finishChapterForAutoAdvance()
+                    }
+                }
+            }
+
+            override fun onError(
+                utteranceId: String?,
+                message: String,
+                shouldFallbackToSystem: Boolean,
+            ) {
+                mainHandler.post {
+                    if (activeBackend?.mode != backendMode) return@post
+                    if (shouldFallbackToSystem && backendMode == TtsEngineMode.VIENEU_TURBO) {
+                        Timber.w("VieNeu-TTS fallback to System TTS: %s", message)
+                        handleBackendFallbackToSystem(message)
+                        return@post
+                    }
+                    if (utteranceId != null && !stateMachine.isActiveOrBuffering && !_state.value.isPlaying) {
+                        Timber.d("Ignoring TTS onError(%s) while not active/playing", utteranceId)
+                        return@post
+                    }
+                    Timber.e("TTS error at paragraph %d (utterance=%s): %s", currentIndex, utteranceId, message)
+                    stateMachine.onStopRequested()
+                    stopSilentPlayer()
+                    abandonAudioFocus()
+                    releaseWakeLock()
+                    _state.value =
+                        _state.value.copy(
+                            isInitialized = utteranceId != null && _state.value.isInitialized,
+                            isEngineLoading = false,
+                            isPlaying = false,
+                            isPaused = false,
+                            errorMessage = message,
+                        )
+                    syncPlayerState()
+                }
+            }
+        }
 
     private fun handleAutoAdvanceTimeout() {
         stopSilentPlayer()
@@ -466,7 +687,7 @@ class TtsService : MediaSessionService() {
         text: String,
         chapterTitle: String = "",
     ) {
-        tts?.stop()
+        activeBackend?.stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
         skippedParagraphIndices = emptySet()
         currentIndex = 0
@@ -490,7 +711,7 @@ class TtsService : MediaSessionService() {
         text: String,
         chapterTitle: String = "",
     ) {
-        tts?.stop()
+        activeBackend?.stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
         skippedParagraphIndices = emptySet()
         currentIndex = 0
@@ -534,7 +755,7 @@ class TtsService : MediaSessionService() {
     ) {
         val wasPlaying = _state.value.isPlaying
         val wasPaused = _state.value.isPaused
-        tts?.stop()
+        activeBackend?.stop()
         paragraphs = TtsManager.splitIntoParagraphs(text)
         skippedParagraphIndices = skippedIndices.filter { it in paragraphs.indices }.toSet()
         val clampedTarget = targetIndex.coerceIn(0, (paragraphs.size - 1).coerceAtLeast(0))
@@ -622,14 +843,14 @@ class TtsService : MediaSessionService() {
 
     fun pause() {
         stateMachine.onPauseRequested()
-        tts?.stop()
+        activeBackend?.pause()
         _state.value = _state.value.copy(isPlaying = false, isPaused = true)
         syncPlayerState()
     }
 
     fun stop() {
         stateMachine.onStopRequested()
-        tts?.stop()
+        activeBackend?.stop()
         currentIndex = 0
         _state.value =
             _state.value.copy(
@@ -653,7 +874,7 @@ class TtsService : MediaSessionService() {
         if (_state.value.isPlaying || _state.value.isPaused) {
             seekAndPlay(targetIndex)
         } else {
-            tts?.stop()
+            activeBackend?.stop()
             currentIndex = targetIndex
             _state.value = _state.value.copy(currentParagraph = currentIndex)
             syncPlayerState()
@@ -669,7 +890,7 @@ class TtsService : MediaSessionService() {
         if (_state.value.isPlaying || _state.value.isPaused) {
             seekAndPlay(targetIndex)
         } else {
-            tts?.stop()
+            activeBackend?.stop()
             currentIndex = targetIndex
             _state.value = _state.value.copy(currentParagraph = currentIndex)
             syncPlayerState()
@@ -691,7 +912,7 @@ class TtsService : MediaSessionService() {
             pendingSpeed = clamped
             return
         }
-        tts?.setSpeechRate(clamped)
+        activeBackend?.setSpeed(clamped)
         syncPlayerState()
     }
 
@@ -709,38 +930,38 @@ class TtsService : MediaSessionService() {
             pendingPitch = clamped
             return
         }
-        tts?.setPitch(clamped)
+        activeBackend?.setPitch(clamped)
         syncPlayerState()
     }
 
     fun setVoice(voiceName: String) {
+        setVoice(voiceName, _state.value.activeEngineMode)
+    }
+
+    fun setVoice(
+        voiceName: String,
+        engineMode: TtsEngineMode,
+    ) {
         if (!_state.value.isInitialized) {
-            pendingVoice = voiceName
+            pendingVoice = engineMode to voiceName
             return
         }
-        if (voiceName.isBlank()) {
-            try {
-                tts?.defaultVoice?.let { tts?.voice = it }
-            } catch (e: Exception) {
-                Timber.w(e, "Failed to reset default voice")
-            }
-            _state.value = _state.value.copy(currentVoiceName = "")
+        if (engineMode != _state.value.activeEngineMode) {
+            Timber.d(
+                "Ignoring voice '%s' for mode=%s while activeEngineMode=%s",
+                voiceName,
+                engineMode,
+                _state.value.activeEngineMode,
+            )
             return
         }
-        try {
-            val voice = tts?.voices?.find { it.name == voiceName }
-            if (voice != null) {
-                tts?.voice = voice
-                _state.value = _state.value.copy(currentVoiceName = voiceName)
-            }
-        } catch (e: Exception) {
-            Timber.w(e, "Failed to set voice: $voiceName")
-        }
+        val applied = activeBackend?.setVoice(voiceName) ?: voiceName
+        _state.value = _state.value.copy(currentVoiceName = applied)
     }
 
     fun seekToParagraph(index: Int) {
         if (index in paragraphs.indices) {
-            tts?.stop()
+            activeBackend?.stop()
             currentIndex = index
             _state.value = _state.value.copy(currentParagraph = currentIndex)
             syncPlayerState()
@@ -757,7 +978,7 @@ class TtsService : MediaSessionService() {
             }
             stateMachine.onStopRequested()
             stateMachine.onPlayRequested()
-            tts?.stop()
+            activeBackend?.stop()
             currentIndex = index
             _state.value = _state.value.copy(currentParagraph = currentIndex, isPlaying = true, isPaused = false)
             acquireWakeLock()
@@ -778,8 +999,8 @@ class TtsService : MediaSessionService() {
                 currentIndex++
                 continue
             }
-            val processedText = TtsTextPreprocessor.preprocess(paragraphs[currentIndex])
-            if (processedText.isBlank()) {
+            val rawParagraph = paragraphs[currentIndex]
+            if (rawParagraph.isBlank()) {
                 currentIndex++
                 continue
             }
@@ -787,12 +1008,7 @@ class TtsService : MediaSessionService() {
                 _state.value = _state.value.copy(currentParagraph = currentIndex)
                 syncPlayerState()
             }
-            tts?.speak(
-                processedText,
-                TextToSpeech.QUEUE_FLUSH,
-                null,
-                "paragraph_$currentIndex",
-            )
+            activeBackend?.speak(rawParagraph, "paragraph_$currentIndex")
             return
         }
         if (_state.value.isPlaying) {

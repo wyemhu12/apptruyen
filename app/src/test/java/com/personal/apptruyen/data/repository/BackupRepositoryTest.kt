@@ -457,6 +457,81 @@ class BackupRepositoryTest {
         assertEquals(sampleCatalog, decodedCatalog)
     }
 
+    @Test
+    fun `importBackup sanitizes new TTS engine mode, system engine, VieNeu voice, and CPU threads`() =
+        runTest {
+            val corruptedInitial =
+                mutablePreferencesOf().apply {
+                    this[floatPreferencesKey(SettingsKeys.TTS_CPU_THREADS.name)] = 6.0f
+                }
+            dataStore = FakePreferencesDataStore(corruptedInitial)
+            backupRepository =
+                BackupRepository(
+                    storyDao = storyDao,
+                    chapterDao = chapterDao,
+                    progressDao = progressDao,
+                    statsDao = statsDao,
+                    searchDao = searchDao,
+                    dataStore = dataStore,
+                    transactionRunner = transactionRunner,
+                )
+
+            val validBackup =
+                BackupData(
+                    settings =
+                        mapOf(
+                            SettingsKeys.TTS_ENGINE_MODE.name to "vieneu_turbo",
+                            SettingsKeys.TTS_SYSTEM_ENGINE.name to "com.k2fsa.sherpa.onnx.tts.engine",
+                            SettingsKeys.TTS_VIENEU_VOICE.name to "ngoc_huyen_pro",
+                            SettingsKeys.TTS_CPU_THREADS.name to "6.0",
+                        ),
+                )
+            backupRepository.importBackup(
+                ByteArrayInputStream(createZipBytes("metadata.json" to json.encodeToString(validBackup))),
+            )
+
+            val validPrefs = dataStore.current()
+            assertEquals("vieneu_turbo", validPrefs[SettingsKeys.TTS_ENGINE_MODE])
+            assertEquals("com.k2fsa.sherpa.onnx.tts.engine", validPrefs[SettingsKeys.TTS_SYSTEM_ENGINE])
+            assertEquals("ngoc_huyen_pro", validPrefs[SettingsKeys.TTS_VIENEU_VOICE])
+            assertEquals(6, validPrefs[SettingsKeys.TTS_CPU_THREADS])
+
+            val craftedBackup =
+                BackupData(
+                    settings =
+                        mapOf(
+                            SettingsKeys.TTS_ENGINE_MODE.name to "hack",
+                            SettingsKeys.TTS_SYSTEM_ENGINE.name to "../evil/pkg",
+                            SettingsKeys.TTS_VIENEU_VOICE.name to "../evil",
+                            SettingsKeys.TTS_CPU_THREADS.name to "3.5",
+                        ),
+                )
+            backupRepository.importBackup(
+                ByteArrayInputStream(createZipBytes("metadata.json" to json.encodeToString(craftedBackup))),
+            )
+
+            val sanitizedPrefs = dataStore.current()
+            assertEquals("system", sanitizedPrefs[SettingsKeys.TTS_ENGINE_MODE])
+            assertEquals("", sanitizedPrefs[SettingsKeys.TTS_SYSTEM_ENGINE])
+            assertEquals(SettingsKeys.DEFAULT_VIENEU_VOICE, sanitizedPrefs[SettingsKeys.TTS_VIENEU_VOICE])
+            assertEquals(SettingsKeys.DEFAULT_TTS_CPU_THREADS, sanitizedPrefs[SettingsKeys.TTS_CPU_THREADS])
+        }
+
+    @Test
+    fun `healCorruptedIntPreferences converts Float TTS_CPU_THREADS to Int safely`() =
+        runTest {
+            val corrupted =
+                mutablePreferencesOf().apply {
+                    this[floatPreferencesKey(SettingsKeys.TTS_CPU_THREADS.name)] = 4.0f
+                }
+            val store = FakePreferencesDataStore(corrupted)
+            assertEquals(4, store.current().getIntSafe(SettingsKeys.TTS_CPU_THREADS, 2))
+
+            store.healCorruptedIntPreferences()
+
+            assertEquals(4, store.current()[SettingsKeys.TTS_CPU_THREADS])
+        }
+
     private fun createZipBytes(vararg entries: Pair<String, String>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

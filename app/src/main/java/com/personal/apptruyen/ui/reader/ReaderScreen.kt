@@ -42,6 +42,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.apptruyen.data.model.PokemonMatchRange
+import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.tts.TtsManager
 import com.personal.apptruyen.tts.TtsService
 import com.personal.apptruyen.ui.theme.*
@@ -425,7 +426,15 @@ fun ReaderScreen(
                 storyTtsEndSkipConfig = state.storyTtsEndSkipConfig,
                 ttsSkippedParagraphCount = state.ttsSkippedParagraphCount,
                 availableVoices = ttsState.availableVoices,
-                selectedVoiceName = state.selectedVoiceName.ifBlank { ttsState.currentVoiceName },
+                availableVoiceOptions = ttsState.availableVoiceOptions,
+                effectiveTtsEngineMode =
+                    if (ttsState.isInitialized) ttsState.activeEngineMode else state.ttsEngineMode,
+                selectedVoiceName =
+                    if ((if (ttsState.isInitialized) ttsState.activeEngineMode else state.ttsEngineMode) == TtsEngineMode.VIENEU_TURBO) {
+                        state.selectedVieNeuVoiceId.ifBlank { ttsState.currentVoiceName }
+                    } else {
+                        state.selectedVoiceName.ifBlank { ttsState.currentVoiceName }
+                    },
                 onSelectTtsVoice = { viewModel.onIntent(ReaderIntent.SetTtsVoice(it)) },
                 onBrightnessChange = { value ->
                     brightness = value.coerceIn(0.01f, 1f)

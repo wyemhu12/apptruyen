@@ -227,4 +227,47 @@ class TtsManagerTest {
             io.mockk.verify(exactly = 1) { svcE.play() }
             managerE.shutdown()
         }
+
+    @Test
+    fun `TC-02 mode-tagged pendingVoice replays with exact engine mode and never starts service early`() =
+        kotlinx.coroutines.test.runTest {
+            val context = io.mockk.mockk<android.content.Context>(relaxed = true)
+            val connectionSlot = io.mockk.slot<android.content.ServiceConnection>()
+            io.mockk.every {
+                context.bindService(any(), capture(connectionSlot), any<Int>())
+            } returns true
+
+            val manager = TtsManager(context, this)
+
+            // Queue System voice, then override with VieNeu voice while still unbound
+            manager.setVoice("vi-vn-x-gda-local")
+            manager.setVoice("ngoc_huyen_pro", TtsEngineMode.VIENEU_TURBO)
+            io.mockk.verify(exactly = 0) { context.startService(any()) }
+            io.mockk.verify(exactly = 0) { context.bindService(any(), any(), any<Int>()) }
+
+            manager.play()
+            val mockService = io.mockk.mockk<TtsService>(relaxed = true)
+            val stateFlow = kotlinx.coroutines.flow.MutableStateFlow(TtsService.TtsState())
+            val skipFlow = kotlinx.coroutines.flow.MutableStateFlow(TtsService.ChapterSkipEvent.NONE)
+            io.mockk.every { mockService.state } returns stateFlow
+            io.mockk.every { mockService.skipEvent } returns skipFlow
+            val mockBinder = io.mockk.mockk<TtsService.TtsBinder>()
+            io.mockk.every { mockBinder.getService() } returns mockService
+
+            connectionSlot.captured.onServiceConnected(null, mockBinder)
+
+            io.mockk.verify(exactly = 1) {
+                mockService.setVoice("ngoc_huyen_pro", TtsEngineMode.VIENEU_TURBO)
+            }
+            io.mockk.verify(exactly = 0) {
+                mockService.setVoice("vi-vn-x-gda-local", TtsEngineMode.SYSTEM)
+            }
+
+            // When bound, 2-arg setVoice delegates with explicit engine mode
+            manager.setVoice("minh_quan_pro", TtsEngineMode.VIENEU_TURBO)
+            io.mockk.verify(exactly = 1) {
+                mockService.setVoice("minh_quan_pro", TtsEngineMode.VIENEU_TURBO)
+            }
+            manager.shutdown()
+        }
 }

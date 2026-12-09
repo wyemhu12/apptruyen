@@ -14,11 +14,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.personal.apptruyen.tts.TtsEngineMode
+import com.personal.apptruyen.tts.TtsVoiceOption
 import com.personal.apptruyen.ui.components.TextReplacementSummarySection
 import com.personal.apptruyen.ui.theme.*
 import com.personal.apptruyen.util.StoryTtsEndSkipConfig
 import com.personal.apptruyen.util.TextReplacementItem
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +45,8 @@ internal fun ReaderSettingsPanel(
     storyTtsEndSkipConfig: StoryTtsEndSkipConfig = StoryTtsEndSkipConfig(),
     ttsSkippedParagraphCount: Int = 0,
     availableVoices: List<String> = emptyList(),
+    availableVoiceOptions: ImmutableList<TtsVoiceOption> = persistentListOf(),
+    effectiveTtsEngineMode: TtsEngineMode = TtsEngineMode.SYSTEM,
     selectedVoiceName: String = "",
     onSelectTtsVoice: (String) -> Unit = {},
     onFontSizeChange: (Float) -> Unit,
@@ -427,14 +432,34 @@ internal fun ReaderSettingsPanel(
 
             // TTS Voice Picker (UX-1)
             var voiceMenuExpanded by remember { mutableStateOf(false) }
+            val voiceOptions =
+                remember(availableVoiceOptions, availableVoices) {
+                    if (availableVoiceOptions.isNotEmpty()) {
+                        availableVoiceOptions
+                    } else {
+                        availableVoices.map { TtsVoiceOption(it, it) }
+                    }
+                }
             val currentVoiceLabel =
-                if (selectedVoiceName.isBlank()) {
-                    "Mặc định hệ thống"
+                if (effectiveTtsEngineMode == TtsEngineMode.VIENEU_TURBO) {
+                    voiceOptions.firstOrNull { it.id == selectedVoiceName }?.label
+                        ?: selectedVoiceName.ifBlank { "VieNeu-TTS" }
                 } else {
-                    selectedVoiceName
+                    if (selectedVoiceName.isBlank()) {
+                        "Mặc định hệ thống"
+                    } else {
+                        voiceOptions.firstOrNull { it.id == selectedVoiceName }?.label ?: selectedVoiceName
+                    }
                 }
             Column(modifier = Modifier.fillMaxWidth()) {
-                Text("Giọng đọc tiếng Việt (TTS)", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    if (effectiveTtsEngineMode == TtsEngineMode.VIENEU_TURBO) {
+                        "Giọng đọc VieNeu-TTS"
+                    } else {
+                        "Giọng đọc tiếng Việt (TTS)"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
                 Spacer(modifier = Modifier.height(6.dp))
                 ExposedDropdownMenuBox(
                     expanded = voiceMenuExpanded,
@@ -450,7 +475,7 @@ internal fun ReaderSettingsPanel(
                         },
                         modifier =
                             Modifier
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                                 .fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                     )
@@ -458,18 +483,20 @@ internal fun ReaderSettingsPanel(
                         expanded = voiceMenuExpanded,
                         onDismissRequest = { voiceMenuExpanded = false },
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Mặc định hệ thống") },
-                            onClick = {
-                                onSelectTtsVoice("")
-                                voiceMenuExpanded = false
-                            },
-                        )
-                        availableVoices.forEach { voiceName ->
+                        if (effectiveTtsEngineMode == TtsEngineMode.SYSTEM) {
                             DropdownMenuItem(
-                                text = { Text(voiceName) },
+                                text = { Text("Mặc định hệ thống") },
                                 onClick = {
-                                    onSelectTtsVoice(voiceName)
+                                    onSelectTtsVoice("")
+                                    voiceMenuExpanded = false
+                                },
+                            )
+                        }
+                        voiceOptions.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                onClick = {
+                                    onSelectTtsVoice(option.id)
                                     voiceMenuExpanded = false
                                 },
                             )

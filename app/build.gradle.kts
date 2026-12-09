@@ -75,6 +75,9 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
     lint {
         abortOnError = true
@@ -163,6 +166,10 @@ dependencies {
 
     // Media3 (for MediaSessionService + notification controls)
     implementation("androidx.media3:media3-session:1.11.1")
+
+    // Offline AI TTS (VieNeu-TTS v3 Turbo ONNX + JNA C ABI bridge for sea-g2p)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
 
     // Structured Logging (harness engineering — observability)
     implementation("com.jakewharton.timber:timber:5.0.1")

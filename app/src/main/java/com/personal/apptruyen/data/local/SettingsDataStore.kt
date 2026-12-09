@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.util.TtsAuthorNoteSkipHelper
 import kotlinx.coroutines.flow.first
 
@@ -109,6 +110,41 @@ object SettingsKeys {
     /** Cấu hình cắt đuôi chương TTS riêng cho từng truyện, lưu dạng JSON map theo storyId */
     val STORY_TTS_END_SKIP_CONFIGS = stringPreferencesKey("story_tts_end_skip_configs")
 
+    /** Chế độ bộ đọc TTS: "system" hoặc "vieneu_turbo" */
+    val TTS_ENGINE_MODE = stringPreferencesKey("tts_engine_mode")
+
+    /** Package bộ đọc TTS hệ thống (rỗng = mặc định thiết bị) */
+    val TTS_SYSTEM_ENGINE = stringPreferencesKey("tts_system_engine")
+
+    /** ID giọng đọc VieNeu-TTS v3 Turbo đã chọn (mặc định: minh_quan_pro) */
+    val TTS_VIENEU_VOICE = stringPreferencesKey("tts_vieneu_voice")
+
+    /** Số luồng CPU cho VieNeu-TTS ONNX (2 / 4 / 6, mặc định 4) */
+    val TTS_CPU_THREADS = intPreferencesKey("tts_cpu_threads")
+
+    const val DEFAULT_VIENEU_VOICE = "minh_quan_pro"
+    const val DEFAULT_TTS_CPU_THREADS = 4
+    val ALLOWED_TTS_CPU_THREADS = setOf(2, 4, 6)
+
+    private val SAFE_VOICE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
+    private val SAFE_PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._]{1,128}$")
+
+    fun sanitizeTtsEngineMode(raw: String?): String = TtsEngineMode.fromStorage(raw).storageValue
+
+    fun sanitizeSystemTtsEngine(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.contains("..") || !SAFE_PACKAGE_NAME_REGEX.matches(trimmed)) return ""
+        return trimmed
+    }
+
+    fun sanitizeVieNeuVoiceId(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (SAFE_VOICE_ID_REGEX.matches(trimmed)) trimmed else DEFAULT_VIENEU_VOICE
+    }
+
+    fun sanitizeCpuThreads(raw: Int?): Int = if (raw != null && raw in ALLOWED_TTS_CPU_THREADS) raw else DEFAULT_TTS_CPU_THREADS
+
     fun restoreSettingFromBackup(
         prefs: MutablePreferences,
         key: String,
@@ -125,6 +161,11 @@ object SettingsKeys {
                     prefs[intPreferencesKey(key)] = it
                 }
             }
+            TTS_CPU_THREADS.name -> {
+                prefs.remove(floatPreferencesKey(key))
+                val parsed = rawValue.toIntOrNull() ?: rawValue.toFloatOrNull()?.toInt()
+                prefs[TTS_CPU_THREADS] = sanitizeCpuThreads(parsed)
+            }
             TEXT_REPLACEMENT_ENABLED.name, AUTO_FORMAT_ENABLED.name, PAGED_MODE.name,
             IS_WIKIDICH_MIGRATED.name, DYNAMIC_COLOR.name, POKEMON_LOOKUP_ENABLED.name,
             TTS_SKIP_AUTHOR_NOTE_ENABLED.name, TTS_VOLUME_DOUBLE_PRESS_ENABLED.name,
@@ -133,6 +174,15 @@ object SettingsKeys {
             }
             CUSTOM_REPLACEMENTS.name, TTS_VOICE.name -> {
                 prefs[stringPreferencesKey(key)] = rawValue
+            }
+            TTS_ENGINE_MODE.name -> {
+                prefs[TTS_ENGINE_MODE] = sanitizeTtsEngineMode(rawValue)
+            }
+            TTS_SYSTEM_ENGINE.name -> {
+                prefs[TTS_SYSTEM_ENGINE] = sanitizeSystemTtsEngine(rawValue)
+            }
+            TTS_VIENEU_VOICE.name -> {
+                prefs[TTS_VIENEU_VOICE] = sanitizeVieNeuVoiceId(rawValue)
             }
             STORY_TTS_END_SKIP_CONFIGS.name -> {
                 val merged =
@@ -160,6 +210,7 @@ private val INT_SETTING_KEYS =
         SettingsKeys.FONT_FAMILY,
         SettingsKeys.PREFETCH_CHAPTERS,
         SettingsKeys.AUTO_SCROLL_SPEED,
+        SettingsKeys.TTS_CPU_THREADS,
     )
 
 fun Preferences.getIntSafe(

@@ -21,6 +21,7 @@ import com.personal.apptruyen.data.repository.IStoryRepository
 import com.personal.apptruyen.data.repository.ITextReplacementRepository
 import com.personal.apptruyen.data.repository.ReadingStatsRepository
 import com.personal.apptruyen.di.ApplicationScope
+import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.tts.TtsManager
 import com.personal.apptruyen.tts.TtsService
 import com.personal.apptruyen.ui.navigation.NavigationUtils
@@ -284,7 +285,9 @@ class ReaderViewModel
             val ttsSkipAuthorNoteEnabled: Boolean = true,
             val storyTtsEndSkipConfig: StoryTtsEndSkipConfig = StoryTtsEndSkipConfig(),
             val ttsSkippedParagraphCount: Int = 0,
+            val ttsEngineMode: TtsEngineMode = TtsEngineMode.SYSTEM,
             val selectedVoiceName: String = "",
+            val selectedVieNeuVoiceId: String = SettingsKeys.DEFAULT_VIENEU_VOICE,
             val snackbarMessage: String? = null,
         )
 
@@ -393,6 +396,7 @@ class ReaderViewModel
 
         init {
             loadDefaultSettings()
+            observeTtsVoiceSettings()
             loadChapter(chapterNumber, chapterUrl, restoreSavedScroll = true)
             loadChapterList()
             observeTtsForAutoAdvance()
@@ -414,7 +418,9 @@ class ReaderViewModel
                     dataStore.data.first().let { prefs ->
                         val defaultSpeed = prefs[SettingsKeys.TTS_SPEED] ?: 1.0f
                         val defaultPitch = prefs[SettingsKeys.TTS_PITCH] ?: 1.0f
+                        val ttsEngineMode = TtsEngineMode.fromStorage(prefs[SettingsKeys.TTS_ENGINE_MODE])
                         val defaultVoice = prefs[SettingsKeys.TTS_VOICE] ?: ""
+                        val defaultVieNeuVoice = SettingsKeys.sanitizeVieNeuVoiceId(prefs[SettingsKeys.TTS_VIENEU_VOICE])
                         val defaultFontSize = prefs[SettingsKeys.FONT_SIZE] ?: 18f
                         val defaultTheme = prefs.getIntSafe(SettingsKeys.THEME, 0)
                         val replacementEnabled = prefs[SettingsKeys.TEXT_REPLACEMENT_ENABLED] ?: true
@@ -434,8 +440,15 @@ class ReaderViewModel
 
                         ttsManager.setSpeed(defaultSpeed)
                         ttsManager.setPitch(defaultPitch)
-                        if (defaultVoice.isNotBlank()) {
-                            ttsManager.setVoice(defaultVoice)
+                        when (ttsEngineMode) {
+                            TtsEngineMode.SYSTEM -> {
+                                if (defaultVoice.isNotBlank()) {
+                                    ttsManager.setVoice(defaultVoice)
+                                }
+                            }
+                            TtsEngineMode.VIENEU_TURBO -> {
+                                ttsManager.setVoice(defaultVieNeuVoice, TtsEngineMode.VIENEU_TURBO)
+                            }
                         }
                         customReplacements = TextReplacementHelper.parseReplacementItems(customJson)
 
@@ -472,7 +485,9 @@ class ReaderViewModel
                                 pokemonLookupEnabled = pokemonLookupEnabled,
                                 ttsSkipAuthorNoteEnabled = ttsSkipAuthorNoteEnabled,
                                 storyTtsEndSkipConfig = storyTtsEndSkipConfig,
+                                ttsEngineMode = ttsEngineMode,
                                 selectedVoiceName = defaultVoice,
+                                selectedVieNeuVoiceId = defaultVieNeuVoice,
                             )
                         }
                     }
@@ -482,6 +497,28 @@ class ReaderViewModel
                 } finally {
                     settingsLoadedDeferred.complete(Unit)
                 }
+            }
+        }
+
+        private fun observeTtsVoiceSettings() {
+            viewModelScope.launch {
+                dataStore.data
+                    .map { prefs ->
+                        Triple(
+                            TtsEngineMode.fromStorage(prefs[SettingsKeys.TTS_ENGINE_MODE]),
+                            prefs[SettingsKeys.TTS_VOICE] ?: "",
+                            SettingsKeys.sanitizeVieNeuVoiceId(prefs[SettingsKeys.TTS_VIENEU_VOICE]),
+                        )
+                    }.distinctUntilChanged()
+                    .collect { (mode, systemVoice, vieNeuVoice) ->
+                        _state.update {
+                            it.copy(
+                                ttsEngineMode = mode,
+                                selectedVoiceName = systemVoice,
+                                selectedVieNeuVoiceId = vieNeuVoice,
+                            )
+                        }
+                    }
             }
         }
 
@@ -1077,10 +1114,26 @@ class ReaderViewModel
         }
 
         fun setTtsVoice(voiceName: String) {
-            _state.update { it.copy(selectedVoiceName = voiceName) }
-            ttsManager.setVoice(voiceName)
-            viewModelScope.launch {
-                dataStore.edit { it[SettingsKeys.TTS_VOICE] = voiceName }
+            val ttsState = ttsManager.state.value
+            val effectiveMode =
+                if (ttsState.isInitialized) {
+                    ttsState.activeEngineMode
+                } else {
+                    _state.value.ttsEngineMode
+                }
+            if (effectiveMode == TtsEngineMode.VIENEU_TURBO) {
+                val safeVoice = SettingsKeys.sanitizeVieNeuVoiceId(voiceName)
+                _state.update { it.copy(selectedVieNeuVoiceId = safeVoice) }
+                ttsManager.setVoice(safeVoice, TtsEngineMode.VIENEU_TURBO)
+                viewModelScope.launch {
+                    dataStore.edit { it[SettingsKeys.TTS_VIENEU_VOICE] = safeVoice }
+                }
+            } else {
+                _state.update { it.copy(selectedVoiceName = voiceName) }
+                ttsManager.setVoice(voiceName)
+                viewModelScope.launch {
+                    dataStore.edit { it[SettingsKeys.TTS_VOICE] = voiceName }
+                }
             }
         }
 

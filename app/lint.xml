@@ -5,4 +5,7 @@
         <ignore path="local.properties" />
         <ignore path="../local.properties" />
     </issue>
+    <issue id="InvalidPackage">
+        <ignore regexp="jna.*" />
+    </issue>
 </lint>
