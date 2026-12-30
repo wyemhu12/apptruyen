@@ -25,8 +25,8 @@ android {
         applicationId = "com.personal.apptruyen"
         minSdk = 26
         targetSdk = 36
-        versionCode = 60
-        versionName = "3.2.0"
+        versionCode = 62
+        versionName = "3.2.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -186,6 +186,7 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
     testImplementation("io.mockk:mockk:1.14.11")
+    testImplementation("io.kotest:kotest-property:6.3.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.3.2")
     testImplementation("org.json:json:20260522") // Android org.json stub for JVM tests

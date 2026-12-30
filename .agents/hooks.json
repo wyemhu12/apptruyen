@@ -2,7 +2,7 @@
   "code-freeze-guard": {
     "PreToolUse": [
       {
-        "matcher": "read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|run_command",
+        "matcher": "read_file|view_file|write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|run_command|call_mcp_tool",
         "hooks": [
           {
             "type": "command",
@@ -10,6 +10,38 @@
             "timeout": 10
           }
         ]
+      }
+    ]
+  },
+  "apptruyen-session-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node scripts/hooks/session-start.js",
+        "timeout": 5
+      }
+    ]
+  },
+  "apptruyen-post-tool-use": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/hooks/post-tool-use.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "apptruyen-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node scripts/hooks/stop-gate.js",
+        "timeout": 5
       }
     ]
   }

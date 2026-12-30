@@ -5,6 +5,7 @@ import com.personal.apptruyen.data.local.SettingsKeys
 import com.personal.apptruyen.di.ApplicationScope
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +29,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -51,6 +53,10 @@ interface IVieNeuModelManager {
 
     fun refreshStatus()
 
+    suspend fun refreshStatusAsync() {
+        refreshStatus()
+    }
+
     fun startDownload()
 
     fun cancelDownload()
@@ -72,6 +78,7 @@ class VieNeuModelManager internal constructor(
     private val voiceRefCodesUrlProvider: (String) -> String = VieNeuArtifactCatalog::voiceRefCodesUrl,
     private val availableBytesProvider: (File) -> Long = { dir -> dir.usableSpace },
     private val diskHeadroomBytes: Long = DEFAULT_DISK_HEADROOM_BYTES,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : IVieNeuModelManager {
     @Inject
     constructor(
@@ -97,6 +104,7 @@ class VieNeuModelManager internal constructor(
             .build()
 
     private val modelOperationMutex = Mutex()
+    private val explicitOperationStarted = AtomicBoolean(false)
 
     private val _state = MutableStateFlow<VieNeuModelDownloadState>(VieNeuModelDownloadState.NotDownloaded)
     override val state: StateFlow<VieNeuModelDownloadState> = _state.asStateFlow()
@@ -105,10 +113,20 @@ class VieNeuModelManager internal constructor(
     override val availableVoices: StateFlow<List<VieNeuVoiceEntry>> = _availableVoices.asStateFlow()
 
     @Volatile
+    private var initScanJob: Job? = null
+
+    @Volatile
     private var activeDownloadJob: Job? = null
 
     init {
-        refreshStatus()
+        initScanJob =
+            appScope.launch(ioDispatcher) {
+                if (explicitOperationStarted.get()) return@launch
+                modelOperationMutex.withLock {
+                    if (explicitOperationStarted.get()) return@withLock
+                    refreshStatus()
+                }
+            }
     }
 
     override fun modelRootDir(): File = rootDir
@@ -179,12 +197,24 @@ class VieNeuModelManager internal constructor(
             )
     }
 
+    override suspend fun refreshStatusAsync() {
+        explicitOperationStarted.set(true)
+        initScanJob?.cancel()
+        withContext(ioDispatcher) {
+            modelOperationMutex.withLock {
+                refreshStatus()
+            }
+        }
+    }
+
     override fun startDownload() {
+        explicitOperationStarted.set(true)
+        initScanJob?.cancel()
         val existing = activeDownloadJob
         if (existing != null && existing.isActive) return
 
         activeDownloadJob =
-            appScope.launch(Dispatchers.IO) {
+            appScope.launch(ioDispatcher) {
                 modelOperationMutex.withLock {
                     runDownloadLocked()
                 }
@@ -196,7 +226,9 @@ class VieNeuModelManager internal constructor(
     }
 
     override suspend fun deleteModels() {
-        withContext(Dispatchers.IO) {
+        explicitOperationStarted.set(true)
+        initScanJob?.cancel()
+        withContext(ioDispatcher) {
             activeDownloadJob?.let { job ->
                 job.cancel()
                 job.join()

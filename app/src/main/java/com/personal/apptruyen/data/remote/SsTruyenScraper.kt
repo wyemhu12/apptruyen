@@ -655,15 +655,27 @@ class SsTruyenScraper
          * - Nhánh cũ: sstruyen.net (/chuong-) trích xuất bằng 9 selector kế thừa và cleanHtml (<br>).
          * - Nhánh mới: sstruyen.pics (/doc-truyen/) trích xuất qua div.prose, div.wrapper.prose.
          */
+        internal fun upgradeLegacyHttpUrl(url: String): String {
+            val trimmed = url.trim()
+            return when {
+                trimmed.startsWith("https://", ignoreCase = true) -> "https://${trimmed.substring(8)}"
+                isLocalhostHttpUrl(trimmed) -> trimmed
+                trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+                else -> trimmed
+            }
+        }
+
         override suspend fun getChapterContent(chapterUrl: String): String =
             withContext(Dispatchers.IO) {
                 val isLegacyRoute = chapterUrl.contains("/chuong-") && !chapterUrl.contains("/doc-truyen/")
                 val targetUrl =
-                    if (isLegacyRoute) {
-                        chapterUrl
-                    } else {
-                        normalizeUrl(chapterUrl)
-                    }
+                    upgradeLegacyHttpUrl(
+                        if (isLegacyRoute) {
+                            chapterUrl
+                        } else {
+                            normalizeUrl(chapterUrl)
+                        },
+                    )
 
                 val doc = fetchDocumentWithRetry(targetUrl)
 

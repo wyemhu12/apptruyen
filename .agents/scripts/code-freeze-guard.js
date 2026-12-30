@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  assessNewTestContent,
   assessTestIntegrity,
   getSensitiveCategory,
   hasUnsafeWindowsPathQuirks,
@@ -17,7 +18,51 @@ import {
   toPosix,
 } from "./guard-paths.js";
 import { evaluateCommand } from "./command-policy.js";
-import { checkPlanWriteGuard, getLatestPlanState } from "./plan-scope.js";
+import { evaluateMcpTool } from "./mcp-policy.js";
+import { checkPlanWriteGuard, getLatestPlanState, parseTechnicalPlanFiles } from "./plan-scope.js";
+
+function extractGuardedDeclaredFiles(markdown) {
+  if (typeof markdown !== "string" || !markdown.trim()) return [];
+  const guarded = [];
+  for (const file of parseTechnicalPlanFiles(markdown)) {
+    const category = getSensitiveCategory(file);
+    if (category) guarded.push({ file, category });
+  }
+  return guarded.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function formatGuardedSummary(guarded) {
+  return guarded.map((g) => `- [${g.category}] ${g.file}`).join("\n");
+}
+
+function extractMcpInput(input) {
+  const mcpServer = unwrapJsonString(input?.ServerName ?? input?.serverName ?? input?.server_name);
+  const mcpTool = unwrapJsonString(input?.ToolName ?? input?.toolName ?? input?.tool_name);
+  const rawArgs = input?.Arguments ?? input?.arguments ?? input?.args;
+  let mcpArgs;
+  let mcpArgsMalformed = false;
+  if (rawArgs !== undefined) {
+    if (typeof rawArgs === "string") {
+      try {
+        const parsed = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) mcpArgs = parsed;
+        else mcpArgsMalformed = true;
+      } catch {
+        mcpArgsMalformed = true;
+      }
+    } else if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+      mcpArgs = rawArgs;
+    } else {
+      mcpArgsMalformed = true;
+    }
+  }
+  return {
+    ...(typeof mcpServer === "string" ? { mcpServer } : {}),
+    ...(typeof mcpTool === "string" ? { mcpTool } : {}),
+    ...(mcpArgs !== undefined ? { mcpArgs } : {}),
+    ...(mcpArgsMalformed ? { mcpArgsMalformed: true } : {}),
+  };
+}
 
 const READ_TOOLS = new Set(["read_file", "view_file", "Read"]);
 const FULL_WRITE_TOOLS = new Set(["write_file", "write_to_file", "Write"]);
@@ -203,6 +248,10 @@ export function evaluateToolEvent(event, repoRoot = process.cwd()) {
     (event?.tool_input && typeof event.tool_input === "object" ? event.tool_input : null) ||
     {};
 
+  if (toolName === "call_mcp_tool") {
+    return evaluateMcpTool(extractMcpInput(input));
+  }
+
   if (READ_TOOLS.has(toolName)) {
     const rawTarget = extractTargetPath(input);
     const check = evaluatePathSecurity(rawTarget, toolName, repoRoot);
@@ -228,8 +277,23 @@ export function evaluateToolEvent(event, repoRoot = process.cwd()) {
     const targetText = extractTargetText(input, chunks);
     const content = extractWrittenContent(input, chunks);
 
-    // Plans under docs/plans/*.md (excluding README.md) go through plan-scope write guard.
-    if (/^docs\/plans\/.+\.md$/i.test(rel) && rel.toLowerCase() !== "docs/plans/readme.md") {
+    // Guard **/AGENTS.md BEFORE docs/ unfrozen check so docs/AGENTS.md cannot bypass.
+    if (/(^|\/)AGENTS\.md$/i.test(rel)) {
+      if (isPlanApproved && planState.allowedFiles.has(rel)) {
+        return { decision: "allow", reason: `Approved plan scope includes guarded file (governance_infra): ${rel}` };
+      }
+      return {
+        decision: "force_ask",
+        reason: `Sensitive category (governance_infra) requires approval: ${rel}`,
+      };
+    }
+
+    // Plans under docs/plans/**/*.md (excluding README.md and INDEX.md) go through plan-scope write guard.
+    if (
+      /^docs\/plans\/.+\.md$/i.test(rel) &&
+      rel.toLowerCase() !== "docs/plans/readme.md" &&
+      rel.toLowerCase() !== "docs/plans/index.md"
+    ) {
       let diskContent = "";
       if (fs.existsSync(realAbs) && fs.statSync(realAbs).isFile()) {
         diskContent = fs.readFileSync(realAbs, "utf8");
@@ -242,6 +306,20 @@ export function evaluateToolEvent(event, repoRoot = process.cwd()) {
         chunks,
         diskContent,
       });
+      if (guard.decision === "ask" && guard.code === "PRE_APPROVED_GUARD") {
+        const guarded = extractGuardedDeclaredFiles(guard.simulatedContent);
+        if (guarded.length > 0) {
+          return {
+            decision: "force_ask",
+            reason: [
+              `⚠️ Plan Approval Gate (Guarded Files) / ${guard.reason}`,
+              `Approving this plan authorizes ${guarded.length} guarded file(s) in scope (no further prompts per edit):`,
+              formatGuardedSummary(guarded),
+            ].join("\n"),
+          };
+        }
+        return { decision: "force_ask", reason: guard.reason };
+      }
       return { decision: guard.decision, reason: guard.reason };
     }
 
@@ -260,29 +338,50 @@ export function evaluateToolEvent(event, repoRoot = process.cwd()) {
 
     const sensitive = getSensitiveCategory(rel);
     if (sensitive === "test_integrity") {
-      let oldContent = targetText || undefined;
-      if (FULL_WRITE_TOOLS.has(toolName) && fs.existsSync(realAbs) && fs.statSync(realAbs).isFile()) {
-        try {
-          oldContent = fs.readFileSync(realAbs, "utf8");
-        } catch {
-          oldContent = undefined;
+      const existsOnDisk = fs.existsSync(realAbs) && fs.statSync(realAbs).isFile();
+      const isNewTestWrite = FULL_WRITE_TOOLS.has(toolName) && !existsOnDisk;
+      let signals;
+      if (isNewTestWrite) {
+        signals = assessNewTestContent(content);
+      } else {
+        let oldContent = targetText || undefined;
+        if (FULL_WRITE_TOOLS.has(toolName) && existsOnDisk) {
+          try {
+            oldContent = fs.readFileSync(realAbs, "utf8");
+          } catch {
+            oldContent = undefined;
+          }
         }
+        const newContent = content || undefined;
+        signals = assessTestIntegrity(oldContent, newContent);
       }
-      const newContent = content || undefined;
-      const signals = assessTestIntegrity(oldContent, newContent);
+      if (signals.length === 0 && isPlanApproved && planState.allowedFiles.has(rel)) {
+        return {
+          decision: "allow",
+          reason: isNewTestWrite
+            ? `Approved plan scope includes new test file: ${rel}`
+            : `Approved plan scope includes clean test edit: ${rel}`,
+        };
+      }
       return {
-        decision: "ask",
+        decision: signals.length > 0 ? "force_ask" : "ask",
         reason: [
-          `Sensitive category (test_integrity) always requires approval: ${rel}`,
+          `Sensitive category (test_integrity) requires approval: ${rel}`,
           `Signals: ${signals.length > 0 ? signals.join("; ") : "none detected"}`,
         ].join("\n"),
       };
     }
 
     if (sensitive) {
+      if (isPlanApproved && planState.allowedFiles.has(rel)) {
+        return {
+          decision: "allow",
+          reason: `Approved plan scope includes guarded file (${sensitive}): ${rel}`,
+        };
+      }
       return {
-        decision: "ask",
-        reason: `Sensitive category (${sensitive}) always requires approval: ${rel}`,
+        decision: "force_ask",
+        reason: `Sensitive category (${sensitive}) requires approval: ${rel}`,
       };
     }
 

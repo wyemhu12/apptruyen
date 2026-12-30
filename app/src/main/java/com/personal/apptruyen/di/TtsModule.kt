@@ -2,7 +2,9 @@ package com.personal.apptruyen.di
 
 import com.personal.apptruyen.tts.ISystemTtsInspector
 import com.personal.apptruyen.tts.SystemTtsEngineCatalog
+import com.personal.apptruyen.tts.vieneu.AndroidSynthesisPerformanceHint
 import com.personal.apptruyen.tts.vieneu.ISeaG2pPhonemizer
+import com.personal.apptruyen.tts.vieneu.ISynthesisPerformanceHint
 import com.personal.apptruyen.tts.vieneu.IVieNeuModelManager
 import com.personal.apptruyen.tts.vieneu.IVieNeuSynthesizer
 import com.personal.apptruyen.tts.vieneu.SeaG2pPhonemizer
@@ -35,4 +37,8 @@ abstract class TtsModule {
     @Binds
     @Singleton
     abstract fun bindVieNeuModelManager(impl: VieNeuModelManager): IVieNeuModelManager
+
+    @Binds
+    @Singleton
+    abstract fun bindSynthesisPerformanceHint(impl: AndroidSynthesisPerformanceHint): ISynthesisPerformanceHint
 }

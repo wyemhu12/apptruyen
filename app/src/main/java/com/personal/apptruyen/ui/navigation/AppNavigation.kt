@@ -113,7 +113,7 @@ fun AppNavigation(windowSizeClass: WindowSizeClass? = null) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    val isExpandedScreen = windowSizeClass?.widthSizeClass != WindowWidthSizeClass.Compact
+    val isExpandedScreen = windowSizeClass != null && windowSizeClass.widthSizeClass != WindowWidthSizeClass.Compact
 
     val bottomNavItems =
         listOf(
@@ -133,76 +133,81 @@ fun AppNavigation(windowSizeClass: WindowSizeClass? = null) {
                 Screen.Settings.route,
             )
 
-    // Adaptive layout: NavigationRail for expanded screens, NavigationBar for compact
-    if (isExpandedScreen && showBottomBar) {
-        Row(modifier = Modifier.fillMaxSize()) {
-            NavigationRail(
-                modifier = Modifier.fillMaxHeight(),
+    // Single NavHost call site for both compact and expanded layouts so transitions/state stay intact
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            AnimatedVisibility(
+                visible = !isExpandedScreen && showBottomBar,
+                enter = slideInVertically(initialOffsetY = { it }),
+                exit = slideOutVertically(targetOffsetY = { it }),
             ) {
-                bottomNavItems.forEach { item ->
-                    val selected = currentRoute == item.route
-                    NavigationRailItem(
-                        selected = selected,
-                        onClick = {
-                            navController.navigate(item.route) {
-                                popUpTo(Screen.Home.route) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                if (selected) item.selectedIcon else item.unselectedIcon,
-                                contentDescription = item.label,
-                            )
-                        },
-                        label = { Text(item.label) },
-                    )
-                }
-            }
-            AppNavContent(navController, padding = null, bottomNavItems, showBottomBar = false)
-        }
-    } else {
-        Scaffold(
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = {
-                AnimatedVisibility(
-                    visible = showBottomBar,
-                    enter = slideInVertically(initialOffsetY = { it }),
-                    exit = slideOutVertically(targetOffsetY = { it }),
+                NavigationBar(
+                    tonalElevation = 4.dp,
+                    modifier =
+                        Modifier
+                            .shadow(8.dp, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
                 ) {
-                    NavigationBar(
-                        tonalElevation = 4.dp,
-                        modifier =
-                            Modifier
-                                .shadow(8.dp, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
-                    ) {
-                        bottomNavItems.forEach { item ->
-                            val selected = currentRoute == item.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(item.route) {
-                                        popUpTo(Screen.Home.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = item.label,
-                                    )
-                                },
-                                label = { Text(item.label) },
-                            )
-                        }
+                    bottomNavItems.forEach { item ->
+                        val selected = currentRoute == item.route
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(item.route) {
+                                    popUpTo(Screen.Home.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label,
+                                )
+                            },
+                            label = { Text(item.label) },
+                        )
                     }
                 }
-            },
-        ) { padding ->
-            AppNavContent(navController, padding, bottomNavItems, showBottomBar)
+            }
+        },
+    ) { padding ->
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .consumeWindowInsets(padding),
+        ) {
+            AnimatedVisibility(visible = isExpandedScreen && showBottomBar) {
+                NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                    bottomNavItems.forEach { item ->
+                        val selected = currentRoute == item.route
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(item.route) {
+                                    popUpTo(Screen.Home.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = item.label,
+                                )
+                            },
+                            label = { Text(item.label) },
+                        )
+                    }
+                }
+            }
+            AppNavContent(
+                navController = navController,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
         }
     }
 }
@@ -210,19 +215,12 @@ fun AppNavigation(windowSizeClass: WindowSizeClass? = null) {
 @Composable
 private fun AppNavContent(
     navController: androidx.navigation.NavHostController,
-    padding: androidx.compose.foundation.layout.PaddingValues?,
-    bottomNavItems: List<BottomNavItem>,
-    showBottomBar: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     NavHost(
         navController = navController,
         startDestination = Screen.Splash.route,
-        modifier =
-            if (padding != null) {
-                Modifier.padding(padding).consumeWindowInsets(padding)
-            } else {
-                Modifier
-            },
+        modifier = modifier,
         // Default transitions for tab screens: fade crossfade
         enterTransition = { fadeIn(tween(250)) },
         exitTransition = { fadeOut(tween(200)) },

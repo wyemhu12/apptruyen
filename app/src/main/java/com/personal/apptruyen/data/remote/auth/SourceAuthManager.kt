@@ -149,18 +149,26 @@ class SourceAuthManager
                 if (token.isBlank()) {
                     return@withContext SessionVerifyResult.InvalidCookie("Chuỗi cookie không chứa ${config.sessionCookieName} hợp lệ")
                 }
+                if (!isValidHeaderCookieToken(token)) {
+                    return@withContext SessionVerifyResult.InvalidCookie("Chuỗi cookie chứa ký tự không hợp lệ")
+                }
 
                 val probeUrl = "https://wikicv.org/tim-kiem?qs=1&q=tien"
                 val probeRequest =
-                    Request
-                        .Builder()
-                        .url(probeUrl)
-                        .header(
-                            "User-Agent",
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-                        ).header("Referer", "https://wikicv.org/")
-                        .header("Cookie", "${config.sessionCookieName}=$token")
-                        .build()
+                    try {
+                        Request
+                            .Builder()
+                            .url(probeUrl)
+                            .header(
+                                "User-Agent",
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                            ).header("Referer", "https://wikicv.org/")
+                            .header("Cookie", "${config.sessionCookieName}=$token")
+                            .build()
+                    } catch (e: IllegalArgumentException) {
+                        Timber.w(e, "Malformed cookie header rejected for $sourceId")
+                        return@withContext SessionVerifyResult.InvalidCookie("Chuỗi cookie chứa ký tự không hợp lệ")
+                    }
 
                 try {
                     probeClient.newCall(probeRequest).execute().use { response ->
@@ -187,11 +195,22 @@ class SourceAuthManager
                         authStateMap.getOrPut(sourceId) { MutableStateFlow(true) }.value = true
                         SessionVerifyResult.Success
                     }
+                } catch (e: IllegalArgumentException) {
+                    Timber.w(e, "Cookie header rejected during request for $sourceId")
+                    SessionVerifyResult.InvalidCookie("Chuỗi cookie chứa ký tự không hợp lệ")
                 } catch (e: IOException) {
                     Timber.w(e, "Lỗi mạng khi dán cookie cho $sourceId")
                     SessionVerifyResult.NetworkError("Không thể kết nối đến máy chủ để xác minh cookie")
                 }
             }
+
+        internal fun isValidHeaderCookieToken(token: String): Boolean {
+            if (token.isEmpty()) return false
+            return token.all { ch ->
+                val code = ch.code
+                code > 0x20 && code < 0x7F && ch != ';'
+            }
+        }
 
         private fun extractSessionToken(
             raw: String,

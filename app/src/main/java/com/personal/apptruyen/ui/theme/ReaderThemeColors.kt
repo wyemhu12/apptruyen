@@ -19,6 +19,7 @@ data class ReaderThemeColors(
     val panelContentColor: Color,
     val highlightBackground: Color,
     val highlightText: Color,
+    val errorColor: Color,
 )
 
 /**
@@ -38,6 +39,7 @@ fun rememberReaderThemeColors(theme: ReaderViewModel.ReaderTheme): ReaderThemeCo
                     panelContentColor = OnSurfaceLight,
                     highlightBackground = Color(0xFFFFF3CD),
                     highlightText = Color(0xFF5D3A00),
+                    errorColor = Color(0xFFBA1A1A),
                 )
             ReaderViewModel.ReaderTheme.DARK ->
                 ReaderThemeColors(
@@ -48,6 +50,7 @@ fun rememberReaderThemeColors(theme: ReaderViewModel.ReaderTheme): ReaderThemeCo
                     panelContentColor = Color(0xFFF0ECF0),
                     highlightBackground = Color(0xFF3A3000),
                     highlightText = Color(0xFFFFD54F),
+                    errorColor = Color(0xFFFFB4AB),
                 )
             ReaderViewModel.ReaderTheme.SEPIA ->
                 ReaderThemeColors(
@@ -58,6 +61,7 @@ fun rememberReaderThemeColors(theme: ReaderViewModel.ReaderTheme): ReaderThemeCo
                     panelContentColor = SepiaText,
                     highlightBackground = Color(0xFFD0B286),
                     highlightText = SepiaText,
+                    errorColor = Color(0xFFBA1A1A),
                 )
         }
     }

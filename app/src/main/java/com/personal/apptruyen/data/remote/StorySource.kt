@@ -14,6 +14,7 @@ interface StorySource {
     val sourceName: String // e.g. "TruyenCom", "Tàng Thư Viện"
     val baseUrl: String // e.g. "https://truyencom.com"
     val legacyHosts: List<String> get() = emptyList()
+    val handlesInternalRetries: Boolean get() = false
 
     /** Tìm truyện theo keyword, có thể lọc chỉ truyện đã hoàn thành */
     suspend fun search(

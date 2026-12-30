@@ -1,6 +1,8 @@
 package com.personal.apptruyen.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,18 +31,21 @@ private val DarkColorScheme =
         onSecondaryContainer = OnSecondaryContainerDark,
         tertiary = Tertiary,
         onTertiary = OnTertiary,
-        error = Error,
-        onError = OnError,
+        error = ErrorDark,
+        onError = OnErrorDark,
         background = BackgroundDark,
         onBackground = OnBackgroundDark,
         surface = SurfaceDark,
         onSurface = OnSurfaceDark,
         surfaceVariant = SurfaceVariantDark,
+        onSurfaceVariant = OnSurfaceVariantDark,
+        outlineVariant = OutlineVariantDark,
+        surfaceContainerHigh = SurfaceContainerHighDark,
     )
 
 private val LightColorScheme =
     lightColorScheme(
-        primary = Primary,
+        primary = PrimaryLightAccessible,
         onPrimary = OnPrimary,
         primaryContainer = PrimaryContainer,
         onPrimaryContainer = OnPrimaryContainer,
@@ -57,6 +62,9 @@ private val LightColorScheme =
         surface = SurfaceLight,
         onSurface = OnSurfaceLight,
         surfaceVariant = SurfaceVariantLight,
+        onSurfaceVariant = OnSurfaceVariantLight,
+        outlineVariant = OutlineVariantLight,
+        surfaceContainerHigh = SurfaceContainerHighLight,
     )
 
 val AppShapes =
@@ -86,7 +94,7 @@ fun AppTruyenTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as Activity).window
+            val window = view.context.findActivity()?.window ?: return@SideEffect
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = !darkTheme
                 isAppearanceLightNavigationBars = !darkTheme
@@ -101,3 +109,10 @@ fun AppTruyenTheme(
         content = content,
     )
 }
+
+private tailrec fun Context.findActivity(): Activity? =
+    when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+    }

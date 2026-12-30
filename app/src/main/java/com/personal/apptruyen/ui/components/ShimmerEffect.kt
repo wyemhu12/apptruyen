@@ -144,58 +144,64 @@ fun ShimmerStoryCard(modifier: Modifier = Modifier) {
 }
 
 /**
- * Grid shimmer — 2 columns layout
+ * Grid shimmer — adaptive columns matching ExploreScreen GridCells.Adaptive(150.dp)
  */
 @Composable
 fun ShimmerStoryGrid(
-    count: Int = 6,
     modifier: Modifier = Modifier,
+    count: Int = 6,
 ) {
     val brush = shimmerBrush()
 
-    Column(
-        modifier = modifier.padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
     ) {
-        repeat(count / 2) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                repeat(2) {
-                    Column(
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
+        val columns = ((maxWidth.value + 12f) / 162f).toInt().coerceAtLeast(2)
+        val rows = (count + columns - 1) / columns
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            repeat(rows) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    repeat(columns) {
+                        Column(
                             modifier =
                                 Modifier
-                                    .fillMaxWidth()
-                                    .height(140.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(brush),
-                        )
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth(0.8f)
-                                    .height(14.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(brush),
-                        )
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth(0.5f)
-                                    .height(12.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(brush),
-                        )
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(140.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(brush),
+                            )
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth(0.8f)
+                                        .height(14.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(brush),
+                            )
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth(0.5f)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(brush),
+                            )
+                        }
                     }
                 }
             }

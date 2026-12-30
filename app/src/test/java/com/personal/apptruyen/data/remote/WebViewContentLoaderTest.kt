@@ -27,4 +27,18 @@ class WebViewContentLoaderTest {
         assertFalse(WebViewContentLoader.isAllowedDomain("   "))
         assertFalse(WebViewContentLoader.isAllowedDomain("."))
     }
+
+    @Test
+    fun `isAllowedUrl requires https scheme and allowed domain boundary`() {
+        assertTrue(WebViewContentLoader.isAllowedUrl("https://sstruyen.pics/doc-truyen/test"))
+        assertTrue(WebViewContentLoader.isAllowedUrl("https://m.wikicv.org/truyen/test"))
+
+        assertFalse(WebViewContentLoader.isAllowedUrl("http://sstruyen.pics/doc-truyen/test"))
+        assertFalse(WebViewContentLoader.isAllowedUrl("file://wikicv.org/etc/passwd"))
+        assertFalse(WebViewContentLoader.isAllowedUrl("content://wikicv.org/provider"))
+        assertFalse(WebViewContentLoader.isAllowedUrl("javascript:alert(1)"))
+        assertFalse(WebViewContentLoader.isAllowedUrl("data:text/html,hi"))
+        assertFalse(WebViewContentLoader.isAllowedUrl("https://evilwikicv.org/truyen/test"))
+        assertFalse(WebViewContentLoader.isAllowedUrl("https://tangthuvien.org/truyen/test"))
+    }
 }

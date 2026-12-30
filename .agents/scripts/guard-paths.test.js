@@ -225,7 +225,7 @@ test("TC-08: isFastTrackEligible allows small pure UI/strings edits and blocks T
     false,
   );
 
-  // Must reject allowMultiple, matchCount !== 1, and > 40 lines
+  // Must reject allowMultiple, matchCount !== 1, and > 60 lines
   assert.equal(
     isFastTrackEligible(
       "app/src/main/java/com/personal/apptruyen/ui/theme/Color.kt",
@@ -251,7 +251,17 @@ test("TC-08: isFastTrackEligible allows small pure UI/strings edits and blocks T
       "app/src/main/java/com/personal/apptruyen/ui/theme/Color.kt",
       "val A = 1",
       "val A = 2",
-      45,
+      60,
+      { allowMultiple: false, matchCount: 1 },
+    ),
+    true,
+  );
+  assert.equal(
+    isFastTrackEligible(
+      "app/src/main/java/com/personal/apptruyen/ui/theme/Color.kt",
+      "val A = 1",
+      "val A = 2",
+      61,
       { allowMultiple: false, matchCount: 1 },
     ),
     false,

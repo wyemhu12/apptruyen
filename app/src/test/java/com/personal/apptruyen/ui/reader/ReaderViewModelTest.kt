@@ -19,8 +19,12 @@ import com.personal.apptruyen.data.repository.IReadingProgressRepository
 import com.personal.apptruyen.data.repository.IStoryRepository
 import com.personal.apptruyen.data.repository.ITextReplacementRepository
 import com.personal.apptruyen.data.repository.ReadingStatsRepository
+import com.personal.apptruyen.tts.ISystemTtsInspector
+import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.tts.TtsManager
 import com.personal.apptruyen.tts.TtsService
+import com.personal.apptruyen.tts.TtsVoiceOption
+import com.personal.apptruyen.tts.vieneu.IVieNeuModelManager
 import com.personal.apptruyen.ui.navigation.NavigationUtils
 import io.mockk.*
 import kotlinx.collections.immutable.persistentListOf
@@ -51,6 +55,8 @@ class ReaderViewModelTest {
     private lateinit var readingStatsRepository: ReadingStatsRepository
     private lateinit var pokemonRepository: IPokemonRepository
     private lateinit var ttsManager: TtsManager
+    private lateinit var systemTtsInspector: ISystemTtsInspector
+    private lateinit var vieNeuModelManager: IVieNeuModelManager
     private lateinit var dataStore: DataStore<Preferences>
     private val testDispatcher = UnconfinedTestDispatcher()
     private val testScope = TestScope(testDispatcher)
@@ -98,6 +104,8 @@ class ReaderViewModelTest {
         readingStatsRepository = mockk(relaxed = true)
         pokemonRepository = mockk(relaxed = true)
         ttsManager = mockk(relaxed = true)
+        systemTtsInspector = mockk(relaxed = true)
+        vieNeuModelManager = mockk(relaxed = true)
         dataStore = mockk(relaxed = true)
 
         every { dataStore.data } returns flowOf(emptyPreferences())
@@ -107,6 +115,10 @@ class ReaderViewModelTest {
         coEvery { pokemonRepository.findMatchesInParagraphs(any()) } returns persistentMapOf()
         every { ttsManager.state } returns MutableStateFlow(TtsService.TtsState())
         every { ttsManager.skipEvent } returns MutableStateFlow(TtsService.ChapterSkipEvent.NONE)
+        coEvery { systemTtsInspector.getOfflineVietnameseVoices(any()) } returns emptyList()
+        every { vieNeuModelManager.availableVoices } returns MutableStateFlow(emptyList())
+        every { vieNeuModelManager.isModelReady() } returns false
+        every { vieNeuModelManager.isNativeG2pAvailable() } returns false
     }
 
     @AfterEach
@@ -127,6 +139,8 @@ class ReaderViewModelTest {
             ttsManager = ttsManager,
             dataStore = dataStore,
             appScope = testScope,
+            systemTtsInspector = systemTtsInspector,
+            vieNeuModelManager = vieNeuModelManager,
         )
 
     @Test
@@ -1413,5 +1427,161 @@ class ReaderViewModelTest {
             assertEquals("vi-vn-x-gdb-local", prefsFlow.value[SettingsKeys.TTS_VOICE])
             assertEquals("ngoc_huyen_pro", prefsFlow.value[SettingsKeys.TTS_VIENEU_VOICE])
             verify(exactly = 1) { ttsManager.setVoice("vi-vn-x-gdb-local") }
+        }
+
+    @Test
+    fun `nextChapter and loadNextChapterOnScroll guard end of story without fetching non-existent chapter`() =
+        runTest {
+            val chapter1 = Chapter(storyId = "test-story", chapterNumber = 1, title = "Chương 1", url = "https://example.com/chuong-1")
+            every { repository.observeChapters("test-story") } returns flowOf(listOf(chapter1))
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Nội dung chương cuối", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            assertFalse(viewModel.state.value.hasNextChapter)
+
+            viewModel.onIntent(ReaderIntent.NextChapter)
+            advanceUntilIdle()
+            assertEquals("Bạn đang ở chương cuối cùng", viewModel.state.value.snackbarMessage)
+            coVerify(exactly = 0) { repository.getChapterContent("test-story", 2, any()) }
+
+            viewModel.onIntent(ReaderIntent.LoadNextOnScroll)
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.isLoadingNextChapter)
+            coVerify(exactly = 0) { repository.getChapterContent("test-story", 2, any()) }
+        }
+
+    @Test
+    fun `TTS MVI intents dispatch cleanly to TtsManager and persist speed and pitch`() =
+        runTest {
+            val prefsFlow = MutableStateFlow<Preferences>(emptyPreferences())
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Đoạn 1\n\nĐoạn 2", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            viewModel.onIntent(ReaderIntent.TtsPlay)
+            viewModel.onIntent(ReaderIntent.TtsPause)
+            viewModel.onIntent(ReaderIntent.TtsStop)
+            viewModel.onIntent(ReaderIntent.TtsCycleSpeed)
+            viewModel.onIntent(ReaderIntent.TtsSetSpeed(1.35f))
+            viewModel.onIntent(ReaderIntent.TtsSetPitch(0.9f))
+            viewModel.onIntent(ReaderIntent.TtsSeekAndPlay(0))
+            advanceUntilIdle()
+
+            verify(exactly = 1) { ttsManager.play() }
+            verify(exactly = 1) { ttsManager.pause() }
+            verify(exactly = 1) { ttsManager.stop() }
+            verify(exactly = 1) { ttsManager.cycleSpeed() }
+            verify(exactly = 1) { ttsManager.setSpeed(1.35f) }
+            verify(exactly = 1) { ttsManager.setPitch(0.9f) }
+            verify(exactly = 1) { ttsManager.seekAndPlay(0) }
+            assertEquals(1.35f, prefsFlow.value[SettingsKeys.TTS_SPEED])
+            assertEquals(0.9f, prefsFlow.value[SettingsKeys.TTS_PITCH])
+        }
+
+    @Test
+    fun `TtsPlay disables copyMode and autoScroll and ToggleAutoScroll pauses active TTS`() =
+        runTest {
+            val ttsStateFlow = MutableStateFlow(TtsService.TtsState(isPlaying = true))
+            every { ttsManager.state } returns ttsStateFlow
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Đoạn 1", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            // Enabling auto-scroll pauses playing TTS
+            viewModel.onIntent(ReaderIntent.ToggleAutoScroll)
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.autoScrollEnabled)
+            verify(atLeast = 1) { ttsManager.pause() }
+
+            // Enabling copyMode + calling TtsPlay disables both
+            viewModel.onIntent(ReaderIntent.ToggleCopyMode)
+            assertTrue(viewModel.state.value.copyMode)
+
+            viewModel.onIntent(ReaderIntent.TtsPlay)
+            assertFalse(viewModel.state.value.copyMode)
+            assertFalse(viewModel.state.value.autoScrollEnabled)
+            assertEquals("Đã tắt Chế độ Copy để phát giọng đọc", viewModel.state.value.snackbarMessage)
+        }
+
+    @Test
+    fun `catalogVoiceOptions preloads voices from systemTtsInspector before playback`() =
+        runTest {
+            val expectedVoices = listOf(TtsVoiceOption("vi-vn-x-gda-local", "Tiếng Việt (Nữ)"))
+            coEvery { systemTtsInspector.getOfflineVietnameseVoices("") } returns expectedVoices
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Đoạn 1", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+
+            assertEquals(
+                expectedVoices,
+                viewModel.state.value.catalogVoiceOptions
+                    .toList(),
+            )
+        }
+
+    @Test
+    fun `offline Vietnamese voice dialog opens when system TTS lacks vi voice and switches to VieNeu when ready`() =
+        runTest {
+            val prefsFlow = MutableStateFlow<Preferences>(emptyPreferences())
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+            every { vieNeuModelManager.isModelReady() } returns true
+            every { vieNeuModelManager.isNativeG2pAvailable() } returns true
+            val ttsStateFlow = MutableStateFlow(TtsService.TtsState(isInitialized = false))
+            every { ttsManager.state } returns ttsStateFlow
+            coEvery { repository.getChapterContent("test-story", 1, any()) } returns
+                ChapterContentResult(content = "Đoạn 1", title = "Chương 1")
+
+            val viewModel = createViewModel()
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.isOfflineVoiceDialogVisible)
+
+            ttsStateFlow.value =
+                TtsService.TtsState(
+                    isInitialized = true,
+                    activeEngineMode = TtsEngineMode.SYSTEM,
+                    hasVietnameseVoice = false,
+                )
+            advanceUntilIdle()
+            assertTrue(viewModel.state.value.isOfflineVoiceDialogVisible)
+            assertTrue(viewModel.state.value.canSwitchToVieNeu)
+
+            viewModel.onIntent(ReaderIntent.SwitchToVieNeuFromDialog)
+            advanceUntilIdle()
+            assertFalse(viewModel.state.value.isOfflineVoiceDialogVisible)
+            assertEquals(TtsEngineMode.VIENEU_TURBO.storageValue, prefsFlow.value[SettingsKeys.TTS_ENGINE_MODE])
+            assertEquals("Đã chuyển sang giọng đọc VieNeu AI (Offline)", viewModel.state.value.snackbarMessage)
+
+            // Re-emitting same unready state does not pop dialog again in same session
+            ttsStateFlow.value =
+                TtsService.TtsState(
+                    isInitialized = true,
+                    activeEngineMode = TtsEngineMode.SYSTEM,
+                    hasVietnameseVoice = false,
+                )
+            advanceUntilIdle()
+            viewModel.onIntent(ReaderIntent.DismissOfflineVoiceDialog)
+            assertFalse(viewModel.state.value.isOfflineVoiceDialogVisible)
         }
 }

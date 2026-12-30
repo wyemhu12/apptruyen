@@ -123,4 +123,42 @@ class DownloadsViewModelTest {
             advanceUntilIdle()
             assertEquals("Không xóa được truyện. Vui lòng thử lại.", viewModel.errorMessage.value)
         }
+
+    @Test
+    fun `isLoading flips false on emission, sortOption reorders downloads, and delete emits snackbar`() =
+        runTest {
+            val s1 = sampleStory.copy(id = "s1", title = "Zeta", url = "https://sstruyen.pics/s1")
+            val s2 = sampleStory.copy(id = "s2", title = "Alpha", url = "https://sstruyen.pics/s2")
+            val stats =
+                listOf(
+                    com.personal.apptruyen.data.local.entity
+                        .DownloadStats("s1", 10, 50_000L),
+                    com.personal.apptruyen.data.local.entity
+                        .DownloadStats("s2", 30, 20_000L),
+                )
+            every { downloadRepository.getDownloadedStories() } returns flowOf(listOf(s1, s2))
+            every { downloadRepository.getDownloadStats() } returns flowOf(stats)
+            coEvery { downloadRepository.deleteAllDownloads("s1") } just Runs
+
+            viewModel = DownloadsViewModel(downloadRepository)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.isLoading.value)
+            assertEquals(listOf("s1", "s2"), viewModel.filteredStories.first().map { it.story.id })
+
+            viewModel.setSortOption(DownloadSortOption.ALPHA_ASC)
+            assertEquals(listOf("s2", "s1"), viewModel.filteredStories.first().map { it.story.id })
+
+            viewModel.setSortOption(DownloadSortOption.SIZE_DESC)
+            assertEquals(listOf("s1", "s2"), viewModel.filteredStories.first().map { it.story.id })
+
+            viewModel.setSortOption(DownloadSortOption.CHAPTERS_DESC)
+            assertEquals(listOf("s2", "s1"), viewModel.filteredStories.first().map { it.story.id })
+
+            viewModel.deleteDownloads("s1")
+            advanceUntilIdle()
+            assertEquals("Đã xóa các chương đã tải", viewModel.snackbarMessage.value)
+            viewModel.clearSnackbarMessage()
+            assertNull(viewModel.snackbarMessage.value)
+        }
 }

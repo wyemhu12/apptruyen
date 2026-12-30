@@ -18,11 +18,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.personal.apptruyen.tts.TtsService
 import com.personal.apptruyen.ui.theme.*
+import java.util.Locale
 
 @Composable
 internal fun TtsControlBar(
     ttsState: TtsService.TtsState,
     readerTheme: ReaderViewModel.ReaderTheme,
+    hasPrevChapter: Boolean = true,
+    hasNextChapter: Boolean = true,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onStop: () -> Unit,
@@ -48,7 +51,10 @@ internal fun TtsControlBar(
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier =
+                Modifier
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             // Progress bar
             if (ttsState.totalParagraphs > 0) {
@@ -64,7 +70,7 @@ internal fun TtsControlBar(
                             .fillMaxWidth()
                             .height(3.dp)
                             .clip(RoundedCornerShape(2.dp)),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = ttsColors.accentColor,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(4.dp))
@@ -85,7 +91,10 @@ internal fun TtsControlBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Previous chapter
-                IconButton(onClick = onPrev) {
+                IconButton(
+                    onClick = onPrev,
+                    enabled = hasPrevChapter,
+                ) {
                     Icon(
                         Icons.Default.SkipPrevious,
                         contentDescription = "Chương trước",
@@ -100,7 +109,8 @@ internal fun TtsControlBar(
                     modifier = Modifier.size(52.dp),
                     colors =
                         IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
+                            containerColor = ttsColors.accentColor,
+                            contentColor = ttsColors.backgroundColor,
                         ),
                 ) {
                     Icon(
@@ -120,7 +130,10 @@ internal fun TtsControlBar(
                 }
 
                 // Next chapter
-                IconButton(onClick = onNext) {
+                IconButton(
+                    onClick = onNext,
+                    enabled = hasNextChapter,
+                ) {
                     Icon(
                         Icons.Default.SkipNext,
                         contentDescription = "Chương sau",
@@ -150,7 +163,7 @@ internal fun TtsControlBar(
                         modifier = Modifier.padding(horizontal = 12.dp),
                     ) {
                         Text(
-                            text = "${String.format("%.2f", ttsState.speed)}x",
+                            text = "${String.format(Locale.US, "%.2f", ttsState.speed)}x",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -179,7 +192,7 @@ internal fun TtsControlBar(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = String.format("%.1f", ttsState.pitch),
+                            text = String.format(Locale.US, "%.1f", ttsState.pitch),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                         )

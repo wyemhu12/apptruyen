@@ -42,6 +42,8 @@ class ExploreViewModel
             val isLoadingMore: Boolean = false,
             val isRefreshing: Boolean = false,
             val error: String? = null,
+            val loadMoreError: String? = null,
+            val refreshError: String? = null,
             val currentPage: Int = 1,
             val canLoadMore: Boolean = true,
             val activeSource: String = SourceIds.DEFAULT_SINGLE_SOURCE,
@@ -97,6 +99,7 @@ class ExploreViewModel
                     genres = newGenres,
                     selectedGenre = validGenre,
                     error = null,
+                    loadMoreError = null,
                 )
             }
             loadFirstPage()
@@ -116,7 +119,7 @@ class ExploreViewModel
                     _state.update { it.copy(genres = genres.toImmutableList()) }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    // silent - genres are optional
+                    Timber.w(e, "Failed to load genres for Explore")
                 }
             }
         }
@@ -139,7 +142,15 @@ class ExploreViewModel
                 viewModelScope.launch {
                     val genre = _state.value.selectedGenre
                     val maleOnly = _state.value.maleOnly
-                    _state.update { it.copy(isLoading = true, stories = persistentListOf(), error = null) }
+                    _state.update {
+                        it.copy(
+                            isLoading = true,
+                            stories = persistentListOf(),
+                            error = null,
+                            loadMoreError = null,
+                            refreshError = null,
+                        )
+                    }
                     try {
                         val stories =
                             if (genre != null) {
@@ -181,7 +192,7 @@ class ExploreViewModel
             loadMoreJob?.cancel()
             loadMoreJob =
                 viewModelScope.launch {
-                    _state.update { it.copy(isLoadingMore = true) }
+                    _state.update { it.copy(isLoadingMore = true, loadMoreError = null) }
                     try {
                         val genre = _state.value.selectedGenre
                         val maleOnly = _state.value.maleOnly
@@ -206,6 +217,7 @@ class ExploreViewModel
                             it.copy(
                                 stories = merged.toImmutableList(),
                                 isLoadingMore = false,
+                                loadMoreError = null,
                                 currentPage = if (hasNewItems) nextPage else it.currentPage,
                                 canLoadMore = moreStories.isNotEmpty() && hasNewItems,
                             )
@@ -216,11 +228,21 @@ class ExploreViewModel
                             it.copy(
                                 isLoadingMore = false,
                                 canLoadMore = false,
-                                error = (e as? ScraperException)?.message ?: "Không thể tải thêm truyện. Vui lòng thử lại.",
+                                loadMoreError = (e as? ScraperException)?.message ?: "Không thể tải thêm truyện. Vui lòng thử lại.",
                             )
                         }
                     }
                 }
+        }
+
+        fun retryLoadMore() {
+            if (_state.value.isLoadingMore || _state.value.loadMoreError == null) return
+            _state.update { it.copy(canLoadMore = true, loadMoreError = null) }
+            loadMore()
+        }
+
+        fun clearRefreshError() {
+            _state.update { it.copy(refreshError = null) }
         }
 
         fun refresh() {
@@ -232,7 +254,7 @@ class ExploreViewModel
             loadMoreJob?.cancel()
             loadJob =
                 viewModelScope.launch {
-                    _state.update { it.copy(isRefreshing = true, error = null) }
+                    _state.update { it.copy(isRefreshing = true, error = null, loadMoreError = null, refreshError = null) }
                     try {
                         val genre = _state.value.selectedGenre
                         val maleOnly = _state.value.maleOnly
@@ -256,15 +278,26 @@ class ExploreViewModel
                                 isRefreshing = false,
                                 currentPage = 1,
                                 canLoadMore = stories.isNotEmpty(),
+                                loadMoreError = null,
                             )
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        val message =
+                            (e as? ScraperException)?.message
+                                ?: "Không thể làm mới dữ liệu. Vui lòng kiểm tra mạng và thử lại."
                         _state.update {
-                            it.copy(
-                                isRefreshing = false,
-                                error = (e as? ScraperException)?.message ?: "Không thể làm mới dữ liệu. Vui lòng kiểm tra mạng và thử lại.",
-                            )
+                            if (it.stories.isNotEmpty()) {
+                                it.copy(
+                                    isRefreshing = false,
+                                    refreshError = message,
+                                )
+                            } else {
+                                it.copy(
+                                    isRefreshing = false,
+                                    error = message,
+                                )
+                            }
                         }
                     }
                 }

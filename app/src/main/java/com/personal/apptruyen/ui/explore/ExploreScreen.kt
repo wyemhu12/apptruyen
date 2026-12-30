@@ -46,6 +46,13 @@ fun ExploreScreen(
     val loginRequiredSources by viewModel.loginRequiredSources.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val animatedKeys = rememberBoundedAnimatedKeys()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.refreshError) {
+        val msg = state.refreshError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearRefreshError()
+    }
 
     // Infinity scroll: trigger loadMore when near bottom (safe on Frame 0 before first measure)
     val shouldLoadMore by remember {
@@ -73,6 +80,7 @@ fun ExploreScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -245,17 +253,9 @@ fun ExploreScreen(
                                 modifier = Modifier.padding(top = 8.dp),
                             )
                         }
-                        state.error != null && state.stories.isEmpty() -> {
-                            AnimatedEmptyState(
-                                icon = Icons.Default.Explore,
-                                message = state.error ?: "Đã xảy ra lỗi",
-                                actionText = "Thử lại",
-                                onActionClick = { viewModel.refresh() },
-                            )
-                        }
                         else -> {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                // Wikidich login required banner
+                                // Wikidich login required banner (shown even when page-1 fails)
                                 AnimatedVisibility(
                                     visible = loginRequiredSources.contains("wikidich"),
                                     enter = fadeIn() + expandVertically(),
@@ -274,9 +274,9 @@ fun ExploreScreen(
                                         shape = RoundedCornerShape(12.dp),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(12.dp),
+                                            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             Icon(
                                                 Icons.Default.AccountCircle,
@@ -309,19 +309,33 @@ fun ExploreScreen(
                                             }
                                             IconButton(
                                                 onClick = { viewModel.dismissLoginPrompt("wikidich") },
-                                                modifier = Modifier.size(28.dp),
+                                                modifier = Modifier.size(48.dp),
                                             ) {
                                                 Icon(
                                                     Icons.Default.Clear,
                                                     contentDescription = "Đóng",
-                                                    modifier = Modifier.size(16.dp),
+                                                    modifier = Modifier.size(18.dp),
                                                 )
                                             }
                                         }
                                     }
                                 }
 
-                                if (state.stories.isEmpty()) {
+                                if (state.error != null && state.stories.isEmpty()) {
+                                    val isWikidichLoginNeeded = loginRequiredSources.contains("wikidich")
+                                    AnimatedEmptyState(
+                                        icon = Icons.Default.Explore,
+                                        message = state.error ?: "Đã xảy ra lỗi",
+                                        actionText = if (isWikidichLoginNeeded) "Đăng nhập Wikidich" else "Thử lại",
+                                        onActionClick = {
+                                            if (isWikidichLoginNeeded) {
+                                                onNavigateToSourceLogin("wikidich")
+                                            } else {
+                                                viewModel.refresh()
+                                            }
+                                        },
+                                    )
+                                } else if (state.stories.isEmpty()) {
                                     val isWikidichLoginNeeded = loginRequiredSources.contains("wikidich")
                                     AnimatedEmptyState(
                                         icon = Icons.Default.Explore,
@@ -386,6 +400,36 @@ fun ExploreScreen(
                                                         modifier = Modifier.size(28.dp),
                                                         strokeWidth = 3.dp,
                                                     )
+                                                }
+                                            }
+                                        }
+
+                                        val loadMoreErr = state.loadMoreError
+                                        if (loadMoreErr != null) {
+                                            item(
+                                                key = "load_more_error",
+                                                contentType = "load_more_error",
+                                                span = { GridItemSpan(maxLineSpan) },
+                                            ) {
+                                                Column(
+                                                    modifier =
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 16.dp, horizontal = 8.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = loadMoreErr,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                    OutlinedButton(
+                                                        onClick = { viewModel.retryLoadMore() },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                    ) {
+                                                        Text("Thử lại")
+                                                    }
                                                 }
                                             }
                                         }

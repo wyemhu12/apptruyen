@@ -80,13 +80,16 @@ class HomeViewModel
         private val _isRefreshing = MutableStateFlow(false)
         val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+        private val _isLoading = MutableStateFlow(true)
+        val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+        private val _refreshError = MutableStateFlow<String?>(null)
+        val refreshError: StateFlow<String?> = _refreshError.asStateFlow()
+
         private val _readingStats = MutableStateFlow(ReadingStatsState())
         val readingStats: StateFlow<ReadingStatsState> = _readingStats.asStateFlow()
 
-        private val rawRecentlyRead: StateFlow<List<Story>> =
-            readingProgressRepository
-                .getRecentlyReadStories()
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        private val rawRecentlyRead = MutableStateFlow<List<Story>>(emptyList())
 
         val hasReadingHistory: StateFlow<Boolean> =
             rawRecentlyRead
@@ -114,6 +117,12 @@ class HomeViewModel
             }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
         init {
+            viewModelScope.launch {
+                readingProgressRepository.getRecentlyReadStories().collect { stories ->
+                    rawRecentlyRead.value = stories
+                    _isLoading.value = false
+                }
+            }
             observeReadingStats()
         }
 
@@ -121,14 +130,20 @@ class HomeViewModel
             _sortOption.value = option
         }
 
+        fun clearRefreshError() {
+            _refreshError.value = null
+        }
+
         fun refresh() {
             viewModelScope.launch {
                 _isRefreshing.value = true
+                _refreshError.value = null
                 try {
                     storyRepository.refreshLibraryStories()
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    Timber.d(e, "Refresh library failed")
+                    Timber.w(e, "Refresh library failed")
+                    _refreshError.value = "Không thể làm mới tủ truyện. Vui lòng kiểm tra kết nối mạng."
                 } finally {
                     _isRefreshing.value = false
                 }
@@ -146,7 +161,18 @@ class HomeViewModel
                     readingProgressRepository.deleteReadingProgress(storyId)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    Timber.d(e, "Remove from reading list failed")
+                    Timber.w(e, "Remove from reading list failed")
+                }
+            }
+        }
+
+        fun restoreToReadingList(progress: ReadingProgress) {
+            viewModelScope.launch {
+                try {
+                    readingProgressRepository.saveReadingProgress(progress)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Timber.w(e, "Restore reading progress failed")
                 }
             }
         }

@@ -64,10 +64,15 @@ class DownloadService : Service() {
         const val EXTRA_CHAPTER_NUMBERS = "chapter_numbers"
 
         private const val WAKELOCK_TIMEOUT_MS = 2 * 60 * 60 * 1000L
+        private const val COMPLETION_NOTIFICATION_ID_BASE = 10_000
+        private const val COMPLETION_NOTIFICATION_ID_RANGE = 1_000_000
 
         // Progress được shared qua static StateFlow — ViewModel observe từ bên ngoài
         private val _downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
         val downloadState: StateFlow<DownloadState> = _downloadState.asStateFlow()
+
+        internal fun completionNotificationId(storyId: String): Int =
+            COMPLETION_NOTIFICATION_ID_BASE + ((storyId.hashCode() and 0x7FFFFFFF) % COMPLETION_NOTIFICATION_ID_RANGE)
 
         internal fun shouldStopOnJobCompletion(
             activeToken: Long,
@@ -120,12 +125,23 @@ class DownloadService : Service() {
             }
         }
 
+        internal fun cancelDownloadInternal(
+            context: Context,
+            intent: Intent,
+        ) {
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to send cancel intent to DownloadService")
+            }
+        }
+
         fun cancelDownload(context: Context) {
             val intent =
                 Intent(context, DownloadService::class.java).apply {
                     action = ACTION_CANCEL
                 }
-            context.startService(intent)
+            cancelDownloadInternal(context, intent)
         }
     }
 
@@ -153,8 +169,11 @@ class DownloadService : Service() {
     }
 
     private var downloadJob: Job? = null
+
+    @Volatile
     private var activeDownloadToken: Long = 0L
     private var lastStartId: Int = 0
+    private val wakeLockLock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -222,6 +241,7 @@ class DownloadService : Service() {
                 downloaded = downloaded,
             )
         sendCompletionNotification(
+            storyId = current?.storyId.orEmpty(),
             storyTitle = title,
             downloaded = downloaded,
             errors = errors,
@@ -278,7 +298,7 @@ class DownloadService : Service() {
                     }
 
                     downloadRepository.downloadChapters(storyId, allChapters).collect { progress ->
-                        renewWakeLock()
+                        renewWakeLock(jobToken)
                         lastProgress = progress
                         _downloadState.value = DownloadState.Downloading(storyId, storyTitle, progress)
 
@@ -301,7 +321,7 @@ class DownloadService : Service() {
                     _downloadState.value = DownloadState.Completed(storyId, storyTitle, downloaded, errors)
 
                     // Notification hoàn thành
-                    sendCompletionNotification(storyTitle, downloaded, errors)
+                    sendCompletionNotification(storyId, storyTitle, downloaded, errors)
                 } catch (e: CancellationException) {
                     // User hủy — đã xử lý trong cancelCurrentDownload
                     throw e
@@ -310,20 +330,20 @@ class DownloadService : Service() {
                     val downloaded = lastProgress?.current ?: 0
                     val errors = (lastProgress?.errors ?: 0).coerceAtLeast(1)
                     _downloadState.value = DownloadState.Completed(storyId, storyTitle, downloaded, errors)
-                    sendCompletionNotification(storyTitle, downloaded, errors, loginRequired = true)
+                    sendCompletionNotification(storyId, storyTitle, downloaded, errors, loginRequired = true)
                 } catch (e: ScraperException.HttpException) {
                     Timber.w(e, "Download stopped: HTTP ${e.statusCode}")
                     val downloaded = lastProgress?.current ?: 0
                     val errors = (lastProgress?.errors ?: 0).coerceAtLeast(1)
                     val isRateLimited = e.statusCode in com.personal.apptruyen.data.repository.DownloadRepository.RATE_LIMIT_HTTP_CODES
                     _downloadState.value = DownloadState.Completed(storyId, storyTitle, downloaded, errors)
-                    sendCompletionNotification(storyTitle, downloaded, errors, rateLimited = isRateLimited)
+                    sendCompletionNotification(storyId, storyTitle, downloaded, errors, rateLimited = isRateLimited)
                 } catch (e: Exception) {
                     Timber.e(e, "Download failed")
                     val downloaded = lastProgress?.current ?: 0
                     val errors = (lastProgress?.errors ?: 0).coerceAtLeast(1)
                     _downloadState.value = DownloadState.Completed(storyId, storyTitle, downloaded, errors)
-                    sendCompletionNotification(storyTitle, downloaded, errors)
+                    sendCompletionNotification(storyId, storyTitle, downloaded, errors)
                 } finally {
                     withContext(NonCancellable + Dispatchers.Main.immediate) {
                         if (shouldStopOnJobCompletion(activeDownloadToken, jobToken)) {
@@ -348,7 +368,7 @@ class DownloadService : Service() {
                     currentState.storyTitle,
                     downloaded,
                 )
-            sendCancellationNotification(currentState.storyTitle, downloaded)
+            sendCancellationNotification(currentState.storyId, currentState.storyTitle, downloaded)
         }
 
         stopSelfCleanly(unconditional = false)
@@ -431,6 +451,7 @@ class DownloadService : Service() {
     }
 
     private fun sendCompletionNotification(
+        storyId: String,
         storyTitle: String,
         downloaded: Int,
         errors: Int,
@@ -441,7 +462,7 @@ class DownloadService : Service() {
         val text = buildCompletionText(downloaded, errors, loginRequired, rateLimited, timedOut)
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(
-            storyTitle.hashCode(),
+            completionNotificationId(storyId.ifBlank { storyTitle }),
             NotificationCompat
                 .Builder(this, COMPLETE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
@@ -453,12 +474,13 @@ class DownloadService : Service() {
     }
 
     private fun sendCancellationNotification(
+        storyId: String,
         storyTitle: String,
         downloaded: Int,
     ) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(
-            storyTitle.hashCode(),
+            completionNotificationId(storyId.ifBlank { storyTitle }),
             NotificationCompat
                 .Builder(this, COMPLETE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification)
@@ -472,24 +494,35 @@ class DownloadService : Service() {
     // ============ WakeLock ============
 
     private fun acquireWakeLock() {
-        releaseWakeLock()
-        val pm = getSystemService(POWER_SERVICE) as PowerManager
-        wakeLock =
-            pm
-                .newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK,
-                    "AppTruyen::DownloadWakeLock",
-                ).apply {
-                    setReferenceCounted(false)
-                    acquire(WAKELOCK_TIMEOUT_MS)
-                }
+        synchronized(wakeLockLock) {
+            releaseWakeLockLocked()
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            wakeLock =
+                pm
+                    .newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "AppTruyen::DownloadWakeLock",
+                    ).apply {
+                        setReferenceCounted(false)
+                        acquire(WAKELOCK_TIMEOUT_MS)
+                    }
+        }
     }
 
-    private fun renewWakeLock() {
-        wakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+    private fun renewWakeLock(jobToken: Long) {
+        synchronized(wakeLockLock) {
+            if (activeDownloadToken != jobToken) return
+            wakeLock?.acquire(WAKELOCK_TIMEOUT_MS)
+        }
     }
 
     private fun releaseWakeLock() {
+        synchronized(wakeLockLock) {
+            releaseWakeLockLocked()
+        }
+    }
+
+    private fun releaseWakeLockLocked() {
         wakeLock?.let {
             if (it.isHeld) it.release()
         }

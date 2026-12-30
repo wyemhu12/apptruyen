@@ -36,6 +36,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -530,6 +531,60 @@ class BackupRepositoryTest {
             store.healCorruptedIntPreferences()
 
             assertEquals(4, store.current()[SettingsKeys.TTS_CPU_THREADS])
+        }
+
+    @Test
+    fun `importBackup filters orphan chapters and progress, allows chapter 0, and merges storyCustomReplacements`() =
+        runTest {
+            val validStory =
+                StoryBackup(
+                    id = "s_valid",
+                    slug = "s-valid",
+                    title = "Truyện Hợp Lệ",
+                    url = "https://sstruyen.pics/truyen/s-valid",
+                    sourceId = "sstruyen",
+                    storyReplacementsEnabled = true,
+                    storyCustomReplacements = """[{"from":"B","to":"B2","caseSensitive":false}]""",
+                )
+            val chapters =
+                listOf(
+                    ChapterBackup("s_valid", 0, "Mở đầu", "https://sstruyen.pics/s-valid/c0", true, 1000L, true),
+                    ChapterBackup("orphan_story", 1, "Mồ côi", "https://sstruyen.pics/orphan/c1", true, 1001L, true),
+                )
+            val progress =
+                listOf(
+                    ProgressBackup("s_valid", 0, 0, 1000L),
+                    ProgressBackup("orphan_story", 5, 0, 1000L),
+                )
+            val backup =
+                BackupData(
+                    stories = listOf(validStory),
+                    chapters = chapters,
+                    readingProgress = progress,
+                )
+            val zipBytes =
+                createZipBytes(
+                    "metadata.json" to json.encodeToString(backup),
+                    "chapters/s_valid/0.txt" to "Nội dung mở đầu",
+                    "chapters/orphan_story/1.txt" to "Nội dung mồ côi",
+                )
+
+            backupRepository.importBackup(ByteArrayInputStream(zipBytes))
+
+            coVerify(exactly = 1) { chapterDao.restoreChapterContentIfEmpty("s_valid", 0, "Nội dung mở đầu", 1000L) }
+            coVerify(exactly = 0) { chapterDao.restoreChapterContentIfEmpty("orphan_story", any(), any(), any()) }
+            coVerify(exactly = 1) { progressDao.saveProgress(match { it.storyId == "s_valid" }) }
+            coVerify(exactly = 0) { progressDao.saveProgress(match { it.storyId == "orphan_story" }) }
+
+            val mergedJson =
+                BackupRepository.mergeStoryReplacements(
+                    existingJson = """[{"from":"A","to":"A1","caseSensitive":false},{"from":"B","to":"OLD","caseSensitive":false}]""",
+                    backupJson = """[{"from":"b","to":"NEW","caseSensitive":false},{"from":"C","to":"C1","caseSensitive":true}]""",
+                )
+            assertTrue(mergedJson.contains("A1"))
+            assertTrue(mergedJson.contains("OLD"))
+            assertFalse(mergedJson.contains("NEW"))
+            assertTrue(mergedJson.contains("C1"))
         }
 
     private fun createZipBytes(vararg entries: Pair<String, String>): ByteArray {

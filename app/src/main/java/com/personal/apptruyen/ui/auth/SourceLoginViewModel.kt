@@ -20,6 +20,7 @@ data class SourceLoginUiState(
     val isLoggedIn: Boolean = false,
     val showPasteDialog: Boolean = false,
     val isVerifyingPaste: Boolean = false,
+    val pasteErrorMessage: String? = null,
     val errorMessage: String? = null,
     val successMessage: String? = null,
 )
@@ -89,22 +90,23 @@ class SourceLoginViewModel
         }
 
         fun onShowPasteDialog() {
-            _uiState.update { it.copy(showPasteDialog = true, errorMessage = null) }
+            _uiState.update { it.copy(showPasteDialog = true, pasteErrorMessage = null) }
         }
 
         fun onDismissPasteDialog() {
-            _uiState.update { it.copy(showPasteDialog = false) }
+            _uiState.update { it.copy(showPasteDialog = false, pasteErrorMessage = null) }
         }
 
         fun onPasteCookie(rawCookie: String) {
             viewModelScope.launch {
-                _uiState.update { it.copy(isVerifyingPaste = true, errorMessage = null) }
+                _uiState.update { it.copy(isVerifyingPaste = true, pasteErrorMessage = null) }
                 when (val result = authRepository.importCookies(sourceId, rawCookie)) {
                     is SessionVerifyResult.Success -> {
                         _uiState.update {
                             it.copy(
                                 isVerifyingPaste = false,
                                 showPasteDialog = false,
+                                pasteErrorMessage = null,
                                 isLoggedIn = true,
                                 successMessage = "Dán cookie và xác thực thành công!",
                             )
@@ -114,7 +116,7 @@ class SourceLoginViewModel
                         _uiState.update {
                             it.copy(
                                 isVerifyingPaste = false,
-                                errorMessage = result.message,
+                                pasteErrorMessage = result.message,
                             )
                         }
                     }
@@ -122,7 +124,7 @@ class SourceLoginViewModel
                         _uiState.update {
                             it.copy(
                                 isVerifyingPaste = false,
-                                errorMessage = result.message,
+                                pasteErrorMessage = result.message,
                             )
                         }
                     }

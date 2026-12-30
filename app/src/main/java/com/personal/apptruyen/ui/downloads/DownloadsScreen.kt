@@ -6,10 +6,13 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -20,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -30,11 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil3.compose.AsyncImage
+import coil3.compose.SubcomposeAsyncImage
 import com.personal.apptruyen.ui.components.AnimatedEmptyState
 import com.personal.apptruyen.ui.components.FadeInListItem
+import com.personal.apptruyen.ui.components.ShimmerStoryCard
 import com.personal.apptruyen.ui.components.rememberBoundedAnimatedKeys
+import com.personal.apptruyen.ui.components.shimmerBrush
 import com.personal.apptruyen.ui.theme.*
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,8 +51,11 @@ fun DownloadsScreen(
 ) {
     val allDownloads by viewModel.stories.collectAsStateWithLifecycle()
     val filteredDownloads by viewModel.filteredStories.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var storyToDelete by remember { mutableStateOf<String?>(null) }
     var isSearchVisible by remember { mutableStateOf(false) }
@@ -64,6 +74,12 @@ fun DownloadsScreen(
         val message = errorMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.clearError()
+    }
+
+    LaunchedEffect(snackbarMessage) {
+        val message = snackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearSnackbarMessage()
     }
 
     Scaffold(
@@ -151,7 +167,20 @@ fun DownloadsScreen(
             }
         },
     ) { padding ->
-        if (allDownloads.isEmpty()) {
+        if (isLoading && allDownloads.isEmpty()) {
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                repeat(4) {
+                    ShimmerStoryCard()
+                }
+            }
+        } else if (allDownloads.isEmpty()) {
             AnimatedEmptyState(
                 icon = Icons.Default.CloudDownload,
                 message = "Chưa tải truyện nào.\nTải truyện để đọc offline!",
@@ -171,6 +200,32 @@ fun DownloadsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Sort chips
+                item(key = "sort_chips", contentType = "sort_chips") {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DownloadSortOption.entries.forEach { option ->
+                            FilterChip(
+                                selected = sortOption == option,
+                                onClick = { viewModel.setSortOption(option) },
+                                label = {
+                                    Text(
+                                        option.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                        }
+                    }
+                }
+
                 // Storage summary card
                 item(key = "storage_summary", contentType = "storage_summary") {
                     val totalSize = filteredDownloads.sumOf { it.estimatedSizeBytes }
@@ -211,10 +266,10 @@ fun DownloadsScreen(
                 // Downloaded stories
                 itemsIndexed(
                     items = filteredDownloads,
-                    key = { _, it -> it.story.id },
+                    key = { _, it -> "${it.story.sourceId}:${it.story.id}" },
                     contentType = { _, _ -> "downloaded_story_card" },
                 ) { index, info ->
-                    val storyKey = info.story.id
+                    val storyKey = "${info.story.sourceId}:${info.story.id}"
                     FadeInListItem(
                         itemKey = storyKey,
                         animatedKeys = animatedKeys,
@@ -238,7 +293,7 @@ fun DownloadsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                // Cover image
+                                // Cover image with shimmer loading & gradient fallback
                                 Box(
                                     modifier =
                                         Modifier
@@ -246,26 +301,58 @@ fun DownloadsScreen(
                                             .clip(RoundedCornerShape(12.dp)),
                                 ) {
                                     if (info.story.coverImageUrl.isNotBlank()) {
-                                        AsyncImage(
+                                        SubcomposeAsyncImage(
                                             model = info.story.coverImageUrl,
                                             contentDescription = info.story.title,
                                             modifier = Modifier.fillMaxSize(),
                                             contentScale = ContentScale.Crop,
+                                            loading = {
+                                                Box(
+                                                    modifier =
+                                                        Modifier
+                                                            .fillMaxSize()
+                                                            .background(shimmerBrush()),
+                                                )
+                                            },
+                                            error = {
+                                                Box(
+                                                    modifier =
+                                                        Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                Brush.linearGradient(
+                                                                    colors = listOf(GradientAmberStart, GradientAmberEnd),
+                                                                ),
+                                                            ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.AutoStories,
+                                                        contentDescription = null,
+                                                        tint = Color.White.copy(alpha = 0.85f),
+                                                        modifier = Modifier.size(28.dp),
+                                                    )
+                                                }
+                                            },
                                         )
                                     } else {
-                                        Surface(
-                                            modifier = Modifier.fillMaxSize(),
-                                            color = GradientAmberStart,
-                                            shape = RoundedCornerShape(12.dp),
+                                        Box(
+                                            modifier =
+                                                Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            colors = listOf(GradientAmberStart, GradientAmberEnd),
+                                                        ),
+                                                    ),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.Default.AutoStories,
-                                                    contentDescription = null,
-                                                    tint = Color.White.copy(alpha = 0.85f),
-                                                    modifier = Modifier.size(28.dp),
-                                                )
-                                            }
+                                            Icon(
+                                                Icons.Default.AutoStories,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(28.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -277,28 +364,73 @@ fun DownloadsScreen(
                                             .heightIn(min = 90.dp),
                                     verticalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
                                             text = info.story.title,
                                             style = MaterialTheme.typography.titleSmall,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (info.story.author.isNotBlank()) {
+                                            Text(
+                                                text = info.story.author,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                         Text(
                                             text = "${info.downloadedCount} chương đã tải",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    Surface(
-                                        shape = RoundedCornerShape(20.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = formatSize(info.estimatedSizeBytes),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                        )
+                                        if (info.story.sourceId.isNotBlank()) {
+                                            val sourceLabel =
+                                                when (info.story.sourceId) {
+                                                    "truyencom" -> "TC"
+                                                    "truyenfull" -> "TF"
+                                                    "tangthuvien" -> "TTV"
+                                                    "sstruyen" -> "SST"
+                                                    "wikidich" -> "WD"
+                                                    else ->
+                                                        info.story.sourceId
+                                                            .take(3)
+                                                            .uppercase(Locale.ROOT)
+                                                }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color =
+                                                    if (info.story.sourceId == "sstruyen") {
+                                                        Color(0xFF1565C0).copy(alpha = 0.92f)
+                                                    } else {
+                                                        Color(0xFFB45309).copy(alpha = 0.92f)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    text = sourceLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(20.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                        ) {
+                                            Text(
+                                                text = formatSize(info.estimatedSizeBytes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                            )
+                                        }
                                     }
                                 }
 
@@ -307,7 +439,7 @@ fun DownloadsScreen(
                                 ) {
                                     Icon(
                                         Icons.Default.DeleteOutline,
-                                        contentDescription = "Xóa",
+                                        contentDescription = "Xóa ${info.story.title}",
                                         tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
                                     )
                                 }
@@ -321,7 +453,7 @@ fun DownloadsScreen(
         }
     }
 
-    // Delete confirmation dialog
+    // Delete confirmation dialog (non-clipping vertical actions on narrow screens)
     if (storyToDelete != null) {
         AlertDialog(
             onDismissRequest = { storyToDelete = null },
@@ -337,10 +469,23 @@ fun DownloadsScreen(
                 Text("Xóa truyện?", style = MaterialTheme.typography.headlineSmall)
             },
             text = {
-                Text(
-                    "Bạn muốn xóa nội dung đã tải hay xóa hoàn toàn?",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Bạn muốn xóa nội dung đã tải hay xóa hoàn toàn?",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            storyToDelete?.let { viewModel.deleteDownloads(it) }
+                            storyToDelete = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Chỉ xóa nội dung đã tải")
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -359,20 +504,8 @@ fun DownloadsScreen(
                 }
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { storyToDelete = null }) {
-                        Text("Hủy")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            storyToDelete?.let { viewModel.deleteDownloads(it) }
-                            storyToDelete = null
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Chỉ xóa tải")
-                    }
+                TextButton(onClick = { storyToDelete = null }) {
+                    Text("Hủy")
                 }
             },
         )
@@ -411,7 +544,7 @@ private fun StatItem(
 
 private fun formatSize(bytes: Long): String =
     when {
-        bytes >= 1_000_000 -> String.format("%.1f MB", bytes / 1_000_000.0)
-        bytes >= 1_000 -> String.format("%.0f KB", bytes / 1_000.0)
+        bytes >= 1_000_000 -> String.format(Locale.US, "%.1f MB", bytes / 1_000_000.0)
+        bytes >= 1_000 -> String.format(Locale.US, "%.0f KB", bytes / 1_000.0)
         else -> "$bytes B"
     }

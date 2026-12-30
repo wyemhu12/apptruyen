@@ -1,18 +1,60 @@
 package com.personal.apptruyen.ui.home
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,9 +70,9 @@ import com.personal.apptruyen.data.model.Story
 import com.personal.apptruyen.ui.components.AnimatedEmptyState
 import com.personal.apptruyen.ui.components.BoundedAnimatedKeyStore
 import com.personal.apptruyen.ui.components.FadeInListItem
+import com.personal.apptruyen.ui.components.ShimmerStoryCard
 import com.personal.apptruyen.ui.components.StoryCardPremium
 import com.personal.apptruyen.ui.components.rememberBoundedAnimatedKeys
-import com.personal.apptruyen.ui.theme.*
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -45,7 +87,9 @@ fun HomeScreen(
     val hasReadingHistory by viewModel.hasReadingHistory.collectAsStateWithLifecycle()
     val progressMap by viewModel.progressMap.collectAsStateWithLifecycle()
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val refreshError by viewModel.refreshError.collectAsStateWithLifecycle()
     val readingStats by viewModel.readingStats.collectAsStateWithLifecycle()
 
     val pagerState = rememberPagerState(pageCount = { 2 })
@@ -56,6 +100,12 @@ fun HomeScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     var storyToDelete by remember { mutableStateOf<Story?>(null) }
+
+    LaunchedEffect(refreshError) {
+        val message = refreshError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearRefreshError()
+    }
 
     Scaffold(
         topBar = {
@@ -109,7 +159,6 @@ fun HomeScreen(
                     .padding(padding),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Custom TabRow with pill indicator
                 PremiumTabRow(
                     selectedTab = pagerState.currentPage,
                     tabs =
@@ -125,7 +174,6 @@ fun HomeScreen(
                     },
                 )
 
-                // HorizontalPager for swiping between tabs
                 HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
@@ -133,7 +181,19 @@ fun HomeScreen(
                 ) { page ->
                     when (page) {
                         0 -> {
-                            if (!hasReadingHistory && recentlyRead.isEmpty()) {
+                            if (isLoading && !hasReadingHistory && recentlyRead.isEmpty()) {
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    repeat(4) {
+                                        ShimmerStoryCard()
+                                    }
+                                }
+                            } else if (!hasReadingHistory && recentlyRead.isEmpty()) {
                                 AnimatedEmptyState(
                                     icon = Icons.Default.MenuBook,
                                     message = "Chưa có truyện nào.\nNhấn tìm kiếm để bắt đầu!",
@@ -143,11 +203,11 @@ fun HomeScreen(
                             } else {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     Column(modifier = Modifier.fillMaxSize()) {
-                                        // Sort chips
                                         Row(
                                             modifier =
                                                 Modifier
                                                     .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
                                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
@@ -159,6 +219,7 @@ fun HomeScreen(
                                                         Text(
                                                             option.label,
                                                             style = MaterialTheme.typography.labelMedium,
+                                                            maxLines = 1,
                                                         )
                                                     },
                                                     shape = RoundedCornerShape(12.dp),
@@ -200,7 +261,6 @@ fun HomeScreen(
         }
     }
 
-    // Delete confirmation dialog
     storyToDelete?.let { story ->
         AlertDialog(
             onDismissRequest = { storyToDelete = null },
@@ -225,14 +285,19 @@ fun HomeScreen(
                 TextButton(
                     onClick = {
                         val deletedStory = story
+                        val previousProgress = progressMap[deletedStory.id]
                         storyToDelete = null
                         viewModel.removeFromReadingList(deletedStory.id)
                         coroutineScope.launch {
-                            snackbarHostState.showSnackbar(
-                                message = "Đã xóa \"${deletedStory.title}\"",
-                                actionLabel = "OK",
-                                duration = SnackbarDuration.Short,
-                            )
+                            val result =
+                                snackbarHostState.showSnackbar(
+                                    message = "Đã xóa \"${deletedStory.title}\"",
+                                    actionLabel = if (previousProgress != null) "Hoàn tác" else "OK",
+                                    duration = SnackbarDuration.Long,
+                                )
+                            if (result == SnackbarResult.ActionPerformed && previousProgress != null) {
+                                viewModel.restoreToReadingList(previousProgress)
+                            }
                         }
                     },
                     colors =
@@ -324,9 +389,6 @@ private fun PremiumTabRow(
     }
 }
 
-/**
- * Reading list with delete icon per story card.
- */
 @Composable
 private fun ReadingListContent(
     stories: List<Story>,
@@ -361,7 +423,6 @@ private fun ReadingListContent(
                 durationMillis = 220,
                 delayMillis = (index % 8) * 30,
             ) {
-                // Card with trailing delete icon
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -389,7 +450,7 @@ private fun ReadingListContent(
                     ) {
                         Icon(
                             Icons.Default.DeleteOutline,
-                            contentDescription = "Xóa",
+                            contentDescription = "Xóa ${story.title} khỏi lịch sử đọc",
                             tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
                         )
                     }
@@ -397,266 +458,8 @@ private fun ReadingListContent(
             }
         }
 
-        // Bottom spacer
         item(key = "bottom_spacer", contentType = "spacer") {
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
-
-/**
- * Reading stats tab — shows reading summary inline on Home.
- */
-@Composable
-private fun ReadingStatsTab(
-    stats: HomeViewModel.ReadingStatsState,
-    totalStories: Int,
-    progressMap: Map<String, ReadingProgress>,
-) {
-    val totalChaptersRead =
-        if (stats.totalChaptersRead > 0) {
-            stats.totalChaptersRead
-        } else {
-            progressMap.values.sumOf { it.lastChapterNumber }
-        }
-
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        // Summary cards
-        item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors =
-                    CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
-            ) {
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    StatItem(
-                        icon = Icons.Default.MenuBook,
-                        value = "$totalStories",
-                        label = "Truyện",
-                    )
-                    StatItem(
-                        icon = Icons.Default.Article,
-                        value = "$totalChaptersRead",
-                        label = "Chương đã đọc",
-                    )
-                    StatItem(
-                        icon = Icons.Default.LocalFireDepartment,
-                        value = "${stats.currentStreak}",
-                        label = "Ngày liên tiếp",
-                    )
-                }
-            }
-        }
-
-        // Today's reading
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors =
-                    CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    ),
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            Icons.Default.Today,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            "Hôm nay",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                "${stats.todayChapters}",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Text(
-                                "chương",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                formatReadingTime(stats.todayMinutes),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            Text(
-                                "thời gian đọc",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Weekly bar chart (last 7 days)
-        if (stats.weeklyChapters.isNotEmpty()) {
-            item {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors =
-                        CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                ) {
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            "7 ngày gần đây",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-
-                        // Simple bar chart
-                        val maxChapters = stats.weeklyChapters.maxOrNull()?.coerceAtLeast(1) ?: 1
-                        Row(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(120.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            stats.weeklyChapters.forEachIndexed { idx, chapters ->
-                                val dayStat = stats.weeklyStats.getOrNull(idx)
-                                val isToday = dayStat?.isToday ?: (idx == stats.weeklyChapters.lastIndex)
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Bottom,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (chapters > 0) {
-                                        Text(
-                                            "$chapters",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    val barHeight =
-                                        if (maxChapters > 0) {
-                                            (chapters.toFloat() / maxChapters * 80).dp.coerceAtLeast(4.dp)
-                                        } else {
-                                            4.dp
-                                        }
-                                    Surface(
-                                        modifier =
-                                            Modifier
-                                                .width(16.dp)
-                                                .height(barHeight),
-                                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
-                                        color =
-                                            if (isToday) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                                            },
-                                    ) {}
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = dayStat?.label ?: "",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                                        color =
-                                            if (isToday) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Bottom spacer
-        item(key = "bottom_spacer", contentType = "spacer") {
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun StatItem(
-    icon: ImageVector,
-    value: String,
-    label: String,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.size(22.dp),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-        )
-    }
-}
-
-private fun formatReadingTime(minutes: Int): String =
-    when {
-        minutes >= 60 -> "${minutes / 60}h${if (minutes % 60 > 0) "${minutes % 60}'" else ""}"
-        minutes > 0 -> "$minutes'"
-        else -> "0'"
-    }

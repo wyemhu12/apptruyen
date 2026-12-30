@@ -32,6 +32,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -702,4 +703,32 @@ class DownloadRepositoryTest {
         }
         io.mockk.verify(exactly = 1) { authRepository.markLoginRequired("wikidich") }
     }
+
+    @Test
+    fun `handlesInternalRetries caps attempts to 1 and non-retryable errors skip retryPass`() =
+        runTest {
+            val internalRetrySource = mockk<StorySource>(relaxed = true)
+            every { internalRetrySource.sourceId } returns "sstruyen"
+            every { internalRetrySource.baseUrl } returns "https://sstruyen.pics"
+            every { internalRetrySource.handlesInternalRetries } returns true
+            val repoWithInternalRetry =
+                DownloadRepository(
+                    setOf(internalRetrySource),
+                    storyDao,
+                    chapterDao,
+                    progressDao,
+                    transactionRunner,
+                    authRepository,
+                )
+            val c1 = Chapter("s1", 1, "Chương 1", "https://sstruyen.pics/doc-truyen/s1-chuong-1")
+            coEvery { internalRetrySource.getChapterContentWithTitle(c1.url) } throws
+                ScraperException.HttpException(404, c1.url)
+
+            val progressList = repoWithInternalRetry.downloadChapters("s1", listOf(c1)).toList()
+            assertEquals(1, progressList.last().errors)
+            coVerify(exactly = 1) { internalRetrySource.getChapterContentWithTitle(c1.url) }
+            assertFalse(repoWithInternalRetry.isRetryableDownloadError(internalRetrySource, ScraperException.ParseException("bad", c1.url)))
+            assertFalse(repoWithInternalRetry.isRetryableDownloadError(internalRetrySource, ScraperException.HttpException(404, c1.url)))
+            assertTrue(repoWithInternalRetry.isRetryableDownloadError(internalRetrySource, ScraperException.NetworkException("timeout")))
+        }
 }

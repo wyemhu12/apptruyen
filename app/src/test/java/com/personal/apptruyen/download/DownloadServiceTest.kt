@@ -1,7 +1,13 @@
 package com.personal.apptruyen.download
 
+import android.content.Context
+import android.content.Intent
+import io.mockk.every
+import io.mockk.mockk
+import org.junit.jupiter.api.Assertions.assertDoesNotThrow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -101,5 +107,28 @@ class DownloadServiceTest {
             "Đã tải 12 chương. Đã tạm dừng do hệ thống giới hạn thời gian chạy nền, vui lòng mở ứng dụng để tải tiếp.",
             text,
         )
+    }
+
+    @Test
+    fun `completionNotificationId is deterministic, non-colliding, and safe for negative hashes`() {
+        val idA = DownloadService.completionNotificationId("sstruyen_story-a")
+        val idB = DownloadService.completionNotificationId("wikidich_story-b")
+        assertEquals(idA, DownloadService.completionNotificationId("sstruyen_story-a"))
+        assertNotEquals(idA, idB)
+        assertTrue(idA >= 10_000)
+        assertTrue(idB >= 10_000)
+        assertNotEquals(DownloadService.NOTIFICATION_ID, idA)
+        assertNotEquals(1001, idA)
+    }
+
+    @Test
+    fun `cancelDownloadInternal catches BackgroundServiceStartNotAllowed or IllegalStateException safely`() {
+        val mockContext = mockk<Context>()
+        val mockIntent = mockk<Intent>()
+        every { mockContext.startService(mockIntent) } throws IllegalStateException("Background start not allowed")
+
+        assertDoesNotThrow {
+            DownloadService.cancelDownloadInternal(mockContext, mockIntent)
+        }
     }
 }

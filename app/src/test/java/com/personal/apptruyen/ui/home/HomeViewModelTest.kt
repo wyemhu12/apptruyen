@@ -205,4 +205,26 @@ class HomeViewModelTest {
             assertTrue(viewModel.recentlyRead.first().isEmpty())
             assertTrue(viewModel.hasReadingHistory.first())
         }
+
+    @Test
+    fun `isLoading flips false, refresh failure populates refreshError, and restoreToReadingList saves progress`() =
+        runTest {
+            coEvery { storyRepository.refreshLibraryStories() } throws RuntimeException("Network down")
+            val progress = ReadingProgress(storyId = "test.1", lastChapterNumber = 5, scrollPosition = 2, lastReadTimestamp = 100L)
+            coEvery { readingProgressRepository.saveReadingProgress(progress) } just Runs
+
+            viewModel = HomeViewModel(storyRepository, readingProgressRepository, readingStatsRepository)
+            advanceUntilIdle()
+
+            assertFalse(viewModel.isLoading.value)
+            viewModel.refresh()
+            advanceUntilIdle()
+            assertNotNull(viewModel.refreshError.value)
+            viewModel.clearRefreshError()
+            assertNull(viewModel.refreshError.value)
+
+            viewModel.restoreToReadingList(progress)
+            advanceUntilIdle()
+            coVerify(exactly = 1) { readingProgressRepository.saveReadingProgress(progress) }
+        }
 }

@@ -7,6 +7,7 @@ import com.personal.apptruyen.data.repository.SearchHistoryRepository
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.*
 import org.junit.jupiter.api.AfterEach
@@ -573,5 +574,75 @@ class SearchViewModelTest {
             advanceUntilIdle()
             assertEquals(1, viewModel.state.value.results.size)
             coVerify(exactly = 1) { repository.searchStories("tu tien", false) }
+        }
+
+    @Test
+    fun `searchSuggestions filter recentSearches on onQueryChange and submittedQuery tracks lifecycle`() =
+        runTest {
+            every { searchHistoryRepository.getRecentSearches(any()) } returns
+                flowOf(listOf("tu tien truyen", "tu la", "tien nghich"))
+            coEvery { repository.searchStories("tu tien truyen", false) } returns listOf(sampleStory)
+            coEvery { repository.getStoriesByGenre(any(), any(), any(), any(), any()) } returns listOf(sampleStory)
+            coEvery { repository.getCompletedStories(any(), any()) } returns listOf(sampleStory)
+            coEvery { searchHistoryRepository.saveSearch(any()) } just Runs
+
+            viewModel = SearchViewModel(repository, searchHistoryRepository, authRepository)
+            advanceUntilIdle()
+
+            viewModel.onQueryChange("tu")
+            advanceUntilIdle()
+            val suggestions = viewModel.searchSuggestions.first { it.isNotEmpty() }
+            assertEquals(listOf("tu tien truyen", "tu la"), suggestions)
+
+            viewModel.onQueryChange("tu tien truyen")
+            viewModel.search()
+            advanceUntilIdle()
+            assertEquals("tu tien truyen", viewModel.state.value.submittedQuery)
+
+            viewModel.clearFilter()
+            advanceUntilIdle()
+            assertEquals("", viewModel.state.value.submittedQuery)
+
+            viewModel.applyAllFilters(
+                genre = Genre(name = "Tiên Hiệp", slug = "tien-hiep", categoryId = 1),
+                chapterFilter = ChapterCountFilter.NONE,
+                completedOnly = true,
+                maleOnly = true,
+            )
+            advanceUntilIdle()
+            assertEquals("", viewModel.state.value.submittedQuery)
+        }
+
+    @Test
+    fun `loadMoreFilterResults failure sets loadMoreError without wiping results and retryLoadMore recovers`() =
+        runTest {
+            val page2 = sampleStory.copy(id = "search-test.2", title = "Kết Quả Trang 2")
+            val genre = Genre(name = "Tiên Hiệp", slug = "tien-hiep", categoryId = 1)
+            coEvery { repository.getStoriesByGenre("tien-hiep", 1, any(), any(), any()) } returns listOf(sampleStory)
+            var failPage2 = true
+            coEvery { repository.getStoriesByGenre("tien-hiep", 2, any(), any(), any()) } coAnswers {
+                if (failPage2) throw RuntimeException("Network error") else listOf(page2)
+            }
+
+            viewModel = SearchViewModel(repository, searchHistoryRepository, authRepository)
+            advanceUntilIdle()
+            viewModel.applyAllFilters(genre, ChapterCountFilter.NONE, completedOnly = true, maleOnly = true)
+            advanceUntilIdle()
+
+            viewModel.loadMoreFilterResults()
+            advanceUntilIdle()
+
+            assertNull(viewModel.state.value.error)
+            assertNotNull(viewModel.state.value.loadMoreError)
+            assertFalse(viewModel.state.value.canLoadMore)
+            assertEquals(1, viewModel.state.value.results.size)
+
+            failPage2 = false
+            viewModel.retryLoadMore()
+            advanceUntilIdle()
+
+            assertNull(viewModel.state.value.loadMoreError)
+            assertEquals(2, viewModel.state.value.results.size)
+            assertEquals(2, viewModel.state.value.currentPage)
         }
 }

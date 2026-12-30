@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { verifyPlanContent } from "../../scripts/verify-plan.mjs";
+import { checkTestContractInvariants, verifyPlanContent } from "../../scripts/verify-plan.mjs";
 import { existsExactCase, verifyDocsTree } from "../../scripts/verify-docs.mjs";
 
 const REPO_ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..");
@@ -159,7 +159,7 @@ test("TC-11 & Negative Probe 1: verify-docs.mjs enforces budgets, string globs, 
     );
     fs.writeFileSync(
       path.join(tmpDir, ".agents", "rules", "02-huge.md"),
-      `---\ntrigger: always_on\n---\n${"x".repeat(12050)}`,
+      `---\ntrigger: always_on\n---\n${"x".repeat(16050)}`,
       "utf8",
     );
     fs.writeFileSync(
@@ -186,8 +186,8 @@ test("TC-11 & Negative Probe 1: verify-docs.mjs enforces budgets, string globs, 
     const broken = verifyDocsTree(tmpDir);
     assert.equal(broken.ok, false);
     assert.ok(broken.errors.some((e) => e.includes("YAML sequence")));
-    assert.ok(broken.errors.some((e) => e.includes("exceeds 12000")));
-    assert.ok(broken.errors.some((e) => e.includes("must be < 18000")));
+    assert.ok(broken.errors.some((e) => e.includes("exceeds 16000")));
+    assert.ok(broken.errors.some((e) => e.includes("must be <= 6000")));
     assert.ok(broken.errors.some((e) => e.includes("exceeds 10000")));
     assert.ok(broken.errors.some((e) => e.includes("Broken link")));
     assert.ok(broken.errors.some((e) => e.includes("Backslash")));
@@ -203,4 +203,70 @@ test("TC-11 & Negative Probe 1: verify-docs.mjs enforces budgets, string globs, 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("TC-1B-01: checkTestContractInvariants enforces non-blocking Tier 2 invariants warning, CRLF safety, and heading-only guard", (t) => {
+  const tier2File = "`[MODIFY]` `.agents/rules/00-core.md`";
+  const withInvariants = buildPlan({ fileLine: tier2File }).replace(
+    "## Test Contract\n- TC-01: works.",
+    "## Test Contract\n- requires: valid input\n- ensures: invariant holds",
+  );
+  const passRes = verifyPlanContent(withInvariants);
+  assert.equal(passRes.ok, true);
+  assert.equal(passRes.invariantsCheck.status, "PASS");
+  assert.equal(passRes.warnings.length, 0);
+
+  const crlfRes = checkTestContractInvariants(withInvariants.replace(/\n/g, "\r\n"), true);
+  assert.equal(crlfRes.status, "PASS");
+
+  const missingBoth = verifyPlanContent(buildPlan({ fileLine: tier2File }));
+  assert.equal(missingBoth.ok, true);
+  assert.equal(missingBoth.invariantsCheck.status, "WARN");
+  assert.equal(missingBoth.invariantsCheck.code, "MISSING_INVARIANTS");
+  assert.equal(missingBoth.warnings.length, 1);
+  assert.match(missingBoth.warnings[0], /requires, ensures/);
+
+  const missingEnsures = checkTestContractInvariants(
+    buildPlan({ fileLine: tier2File }).replace("- TC-01: works.", "- requires: valid input"),
+    true,
+  );
+  assert.equal(missingEnsures.status, "WARN");
+  assert.match(missingEnsures.message, /ensures/);
+
+  const headingOnly = checkTestContractInvariants(
+    buildPlan({ fileLine: tier2File }).replace("## Test Contract\n- TC-01: works.", "## Test Contract (requires / ensures)\n- TC-01: works."),
+    true,
+  );
+  assert.equal(headingOnly.status, "WARN");
+  assert.equal(headingOnly.code, "MISSING_INVARIANTS");
+
+  const nonTier2 = checkTestContractInvariants(
+    buildPlan({ fileLine: "`[MODIFY]` `app/src/main/java/com/personal/apptruyen/ui/home/HomeScreen.kt`" }),
+    false,
+  );
+  assert.equal(nonTier2.status, "INFO");
+
+  const completed = checkTestContractInvariants(
+    buildPlan({ fileLine: tier2File }).replace("- **Status**: Ready for Review", "- **Status**: Completed"),
+    true,
+  );
+  assert.equal(completed.status, "INFO");
+
+  const superseded = checkTestContractInvariants(
+    buildPlan({ fileLine: tier2File }).replace("- **Status**: Ready for Review", "- **Status**: Superseded"),
+    true,
+  );
+  assert.equal(superseded.status, "INFO");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "apptruyen-inv-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const warnPlanPath = path.join(tmpDir, "warn.md");
+  fs.writeFileSync(warnPlanPath, buildPlan({ fileLine: tier2File }), "utf8");
+  const cliWarn = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts", "verify-plan.mjs"), warnPlanPath], {
+    encoding: "utf8",
+  });
+  assert.equal(cliWarn.status, 0);
+  assert.match(cliWarn.stdout, /CRITIC_REQUIRED yes/);
+  assert.match(cliWarn.stdout, /PLAN_VERIFIED OK/);
+  assert.match(cliWarn.stderr, /MISSING_INVARIANTS/);
 });

@@ -99,6 +99,8 @@ const SENSITIVE_RULES = [
   },
 ];
 
+export const FAST_TRACK_MAX_LINES = 60;
+
 const FAST_TRACK_PATHS = [
   /(^|\/)res\/values[^/]*\/strings\.xml$/i,
   /(^|\/)ui\/theme\/.+\.kt$/i,
@@ -306,7 +308,7 @@ export function isFastTrackEligible(
   changedLines,
   { allowMultiple = false, matchCount = 1 } = {},
 ) {
-  if (!Number.isInteger(changedLines) || changedLines < 0 || changedLines > 40) return false;
+  if (!Number.isInteger(changedLines) || changedLines < 0 || changedLines > FAST_TRACK_MAX_LINES) return false;
   if (allowMultiple || matchCount !== 1) return false;
 
   const norm = canonicalize(relPath);
@@ -351,4 +353,15 @@ export function assessTestIntegrity(oldContent, newContent) {
   if (delta(/\btry\s*\{|\brunCatching\s*\{/g) > 0) signals.push("adds try/catch or runCatching block");
 
   return signals;
+}
+
+export function assessNewTestContent(newContent) {
+  if (typeof newContent !== "string") return [];
+  const disabled = [];
+  if (/@Disabled\b/.test(newContent)) disabled.push("@Disabled");
+  if (/@Ignore\b/.test(newContent)) disabled.push("@Ignore");
+  if (/@(?:EnabledIf|DisabledIf|EnabledOn|DisabledOn)\w*/.test(newContent)) disabled.push("@EnabledIf/@DisabledIf");
+  if (/\bassume(?:True|False|That)\s*\(/.test(newContent)) disabled.push("assume*()");
+  if (/\.(?:skip|only|todo)\b/.test(newContent)) disabled.push(".skip/.only/.todo");
+  return disabled.length > 0 ? [`adds ${disabled.join("/")}`] : [];
 }

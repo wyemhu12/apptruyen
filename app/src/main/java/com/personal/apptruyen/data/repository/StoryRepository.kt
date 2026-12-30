@@ -16,6 +16,7 @@ import com.personal.apptruyen.data.model.Chapter
 import com.personal.apptruyen.data.model.ChapterContentResult
 import com.personal.apptruyen.data.model.Genre
 import com.personal.apptruyen.data.model.Story
+import com.personal.apptruyen.data.remote.BaseScraper
 import com.personal.apptruyen.data.remote.ScraperCircuitBreaker
 import com.personal.apptruyen.data.remote.ScraperException
 import com.personal.apptruyen.data.remote.StorySource
@@ -967,13 +968,11 @@ internal fun StoryEntity.toDomain(): Story =
 internal fun upgradeToHttps(url: String): String {
     val trimmed = url.trim()
     val httpsUrl =
-        if (trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("http://localhost", ignoreCase = true) &&
-            !trimmed.startsWith("http://127.0.0.1")
-        ) {
-            "https://" + trimmed.substring(7)
-        } else {
-            trimmed
+        when {
+            trimmed.startsWith("https://", ignoreCase = true) -> "https://${trimmed.substring(8)}"
+            BaseScraper.isLocalhostHttpUrl(trimmed) -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+            else -> trimmed
         }
     val httpUrl = httpsUrl.toHttpUrlOrNull() ?: return httpsUrl
     val host = httpUrl.host.lowercase(Locale.ROOT)

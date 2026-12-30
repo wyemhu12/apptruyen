@@ -1,6 +1,6 @@
 # Kiến trúc & Cấu trúc dự án
 
-> **Cập nhật lần cuối:** 2026-12-09
+> **Cập nhật lần cuối:** 2026-12-13
 
 ## Tổng quan kiến trúc
 
@@ -50,7 +50,7 @@ app/src/main/
 │   ├── CoilModule.kt            # Provides @Singleton ImageLoader (OkHttpNetworkFetcherFactory + buildImageOkHttpClient, MemoryCache 25%, DiskCache 50MB)
 │   ├── RepositoryModule.kt      # @Binds IStoryRepository, ISourceAuthRepository, IPokemonRepository
 │   ├── ScraperModule.kt         # @Binds @IntoSet: SsTruyen (sstruyen.pics) + Wikidich → Set<StorySource>
-│   ├── TtsModule.kt             # @Binds ISystemTtsInspector, ISeaG2pPhonemizer, IVieNeuSynthesizer, IVieNeuModelManager
+│   ├── TtsModule.kt             # @Binds ISystemTtsInspector, ISeaG2pPhonemizer, IVieNeuSynthesizer, IVieNeuModelManager, ISynthesisPerformanceHint
 │   └── ApplicationScope.kt     # @Qualifier cho app-scoped CoroutineScope
 ├── data/
 │   ├── model/                   # Domain models (không phụ thuộc Room)
@@ -123,9 +123,9 @@ app/src/main/
 │   ├── SystemTtsEngineCatalog.kt # Liệt kê bộ máy TTS hệ thống (API 33+ ResolveInfoFlags) & dò giọng tiếng Việt offline (AtomicReference timeout cleanup)
 │   ├── SystemTtsBackend.kt      # Backend Android TextToSpeech hỗ trợ chọn enginePackage, initGeneration guard, fallback mặc định thiết bị & TtsTextPreprocessor
 │   ├── TtsManager.kt            # Service proxy (on-demand startService + mode-tagged pendingVoice + pendingSkippedParagraphIndices + 4-arg atomic updateContentPreservingState)
-│   ├── TtsService.kt            # Media3 MediaSessionService + skippedParagraphIndices + 4-arg atomic update + unified finishChapterForAutoAdvance
+│   ├── TtsService.kt            # Media3 MediaSessionService + skippedParagraphIndices + 4-arg atomic update + conditional syncSilentPlayerState + unified isScreenCurrentlyOff
 │   ├── TtsPlayer.kt             # Media3 SimpleBasePlayer (10 commands + timeline MediaItem + PLAYBACK_TYPE_REMOTE pocket volume routing)
-│   ├── TtsPocketModePolicy.kt   # Pure Kotlin policy xác định isSessionActive, shouldEnablePocketMode & resolveDoublePressDownAction
+│   ├── TtsPocketModePolicy.kt   # Pure Kotlin policy xác định isSessionActive, shouldEnablePocketMode, resolveDoublePressDownAction & shouldRunSilentPlayer
 │   ├── TtsVolumeDoublePressController.kt # State machine nhấn đúp phím âm lượng khi tắt màn hình (debounce 450ms, holdGuard 80ms, chống giữ phím)
 │   ├── TtsHapticFeedbackHelper.kt # Rung phản hồi xúc giác nhẹ (EFFECT_CLICK) khi nhận diện nhấn đúp phím âm lượng
 │   ├── TtsPlaybackStateMachine.kt # State machine thuần Kotlin (auto-advance 10s, PausedDuringAutoAdvance, findNext/PrevSpeakableIndex)
@@ -138,11 +138,13 @@ app/src/main/
 │       ├── VieNeuTextChunker.kt # Chia câu/chunk giữ hội thoại tiếng Việt, đếm âm tiết, giới hạn frame & tính khoảng nghỉ
 │       ├── VieNeuBpeTokenizer.kt # ByteLevel BPE tokenizer thuần Kotlin (NFC, special tokens, GPT-2 regex, pair-array & string merges)
 │       ├── NpyNpzLoader.kt      # Đọc streaming 32 KB .npy/.npz (<f2 float16, <f4, <f8) tránh tràn bộ nhớ Dalvik
-│       ├── VieNeuSampler.kt     # RepetitionHistory (window 64), speaker anchor LayerNorm, embedRows, top-k/top-p sampling
-│       ├── MossStreamingCodec.kt # Giải mã MOSS 48 kHz streaming dùng 54 direct ByteBuffer tái sử dụng (không gọi tensor.value)
-│       ├── VieNeuOnnxSynthesizer.kt # Phiên ONNX INT8 (interOp=1, intraOp=2/4/6, allow_spinning=0) & vòng lặp streaming frame
-│       ├── AudioTrackStreamPlayer.kt # Streaming AudioTrack 48 kHz với atomic refcount không chặn Main, startThreshold API 31+, zero-pad đoạn ngắn < 0.50s & awaitDrain
-│       └── VieNeuTtsBackend.kt  # TtsEngineBackend tích hợp điều tiết lead > 2.5s, awaitDrain trước onDone & tự xả RAM sau 3 phút rảnh
+│       ├── VieNeuSampler.kt     # RepetitionHistory (window 64, countsFor), speaker anchor LayerNorm, embedRows/embedRowInto, 4-acc matVecTranspose, SamplerScratch + sampleWithCounts
+│       ├── MossStreamingCodec.kt # Giải mã MOSS 48 kHz streaming dùng 54 direct ByteBuffer + tái dùng codesBuf/lengthsBuf (không gọi tensor.value)
+│       ├── VieNeuPerformanceHint.kt # ADPF PerformanceHintManager (API 31+ / setThreads API 34+), OrtWorkerTidDiscovery & createDedicatedAudioDispatcher
+│       ├── VieNeuOnnxSynthesizer.kt # Phiên ONNX INT8 trên VieNeuSynthWorker (THREAD_PRIORITY_AUDIO, bounded spin allow_spinning=1/500us, ADPF CPU-only tracking, sessAc <=2 luồng)
+│       ├── SonicPcmTimeStretcher.kt # Bộ nén mềm soft-knee -1 dBFS, raised-cosine fade-in/out 4 ms chống nổ DC & Media3 SonicAudioProcessor nội bộ
+│       ├── AudioTrackStreamPlayer.kt # Streaming AudioTrack 48 kHz PCM_16BIT gốc 1.0x (3.0s) trên VieNeuAudioWriter (URGENT_AUDIO), preRollQueue bật/tắt màn hình & phục hồi underrun không flush()
+│       └── VieNeuTtsBackend.kt  # TtsEngineBackend truyền live speed/lead & isScreenOffProvider, điều tiết động 4.5s (bật màn) / 7.0s (tắt màn), awaitDrain trước onDone & log telemetry (adpf/rebuffers)
 ├── download/
 │   └── DownloadService.kt       # Foreground Service cho tải truyện (dataSync, ID=3001, song song TTS)
 ├── ui/
@@ -184,6 +186,7 @@ app/src/main/
 │   ├── settings/                # Cài đặt (grouped cards, tài khoản nguồn truyện, chọn bộ máy TTS hệ thống & VieNeu AI offline)
 │   │   ├── SettingsModels.kt    # ReaderThemeOption, AppThemeMode, BackupState, SettingsState (ImmutableList), buildSettingsState
 │   │   ├── TtsSettingsSection.kt # UI chọn chế độ TTS, System Engine Picker, Quản lý tải/xóa mô hình VieNeu, giọng đọc & giới hạn luồng CPU (2/4/6)
+│   │   ├── VieNeuBatteryOptimizationCard.kt # Thẻ kiểm tra trạng thái tối ưu pin & nút mở nhanh cài đặt Pin Không hạn chế (LifecycleEventEffect ON_RESUME)
 │   │   ├── SettingsScreen.kt
 │   │   └── SettingsViewModel.kt # DataStore persistence, reactive getAuthState, intersect(ALL_SOURCES)
 │   ├── splash/                  # Splash screen (loading, delay 800ms)
@@ -206,7 +209,7 @@ app/src/main/
 
 ```
 .agents/                         # Hệ thống đa tác tử Gemini-Native MAS (chuẩn TaktWake) — xem .agents/README.md
-├── rules/                       # 00-core, 01-coding, 02-quality, 03-ui, 04-scraping, 05-plan-review, 06-docs
+├── rules/                       # 00-core, 01-workflow (always_on <= 6K), 02-scraping (model_decision)
 ├── agents/                      # planner/, reviewer/ (+ allowlist, evidence-bar, mental-simulation), qa/ (model: inherit)
 ├── scripts/                     # Modular Code Freeze Guard: code-freeze-guard.js, guard-paths.js, command-policy.js, plan-scope.js + 5 bộ node:test
 ├── hooks.json                   # PreToolUse (read/write/edit/run_command) → ../scripts/code-freeze-guard.mjs

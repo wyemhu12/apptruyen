@@ -125,6 +125,29 @@ class DownloadRepository
             }
         }
 
+        internal fun isRetryableDownloadError(
+            source: StorySource,
+            error: Throwable?,
+        ): Boolean =
+            when (error) {
+                null -> false
+                is CancellationException -> false
+                is ScraperException.LoginRequiredException,
+                is ScraperException.CircuitOpenException,
+                is ScraperException.ParseException,
+                is ScraperException.UnknownException,
+                -> false
+                is ScraperException.HttpException -> {
+                    val code = error.statusCode
+                    if (source.sourceId == WIKIDICH_SOURCE_ID && code in RATE_LIMIT_HTTP_CODES) {
+                        false
+                    } else {
+                        !(code in 400..499 && code != 408 && code != 429)
+                    }
+                }
+                else -> true
+            }
+
         private suspend fun fetchChapterWithRetry(
             source: StorySource,
             chapter: Chapter,
@@ -136,24 +159,21 @@ class DownloadRepository
                     error = ScraperException.ParseException("URL chương rỗng", ""),
                 )
             }
+            val maxAttempts = if (source.handlesInternalRetries) 1 else MAX_RETRY_ATTEMPTS
             var lastError: Exception? = null
-            for (attempt in 1..MAX_RETRY_ATTEMPTS) {
+            for (attempt in 1..maxAttempts) {
                 currentCoroutineContext().ensureActive()
                 try {
                     val result = source.getChapterContentWithTitle(chapter.url)
                     return ChapterFetchOutcome(chapter = chapter, result = result)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: ScraperException.LoginRequiredException) {
-                    return ChapterFetchOutcome(chapter = chapter, error = e)
-                } catch (e: ScraperException.CircuitOpenException) {
-                    return ChapterFetchOutcome(chapter = chapter, error = e)
                 } catch (e: Exception) {
-                    if (source.sourceId == WIKIDICH_SOURCE_ID && isRateLimitHttpError(e)) {
+                    if (!isRetryableDownloadError(source, e)) {
                         return ChapterFetchOutcome(chapter = chapter, error = e)
                     }
                     lastError = e
-                    if (attempt < MAX_RETRY_ATTEMPTS) {
+                    if (attempt < maxAttempts) {
                         val backoffDelay = retryDelayMs * (1L shl (attempt - 1))
                         delay(backoffDelay)
                     }
@@ -241,7 +261,9 @@ class DownloadRepository
                         } else {
                             errors++
                             batchErrors++
-                            failedChapters.add(chapter)
+                            if (isRetryableDownloadError(source, outcome.error)) {
+                                failedChapters.add(chapter)
+                            }
                             Timber.tag("DownloadRepo").e(outcome.error, "Download error for %s", chapter.title)
                             if (outcome.error is ScraperException.LoginRequiredException) {
                                 authRepository.markLoginRequired(source.sourceId)

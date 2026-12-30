@@ -384,10 +384,10 @@ class WikidichScraperTest {
         }
 
     @Test
-    fun `search retries on HTTP 503 and does not retry on HTTP 404`() =
+    fun `search retries on HTTP 502 and does not retry on HTTP 404`() =
         runTest {
             val html = loadFixture("search_logged_in.html")
-            server.enqueue(MockResponse(code = 503, body = "Service Unavailable"))
+            server.enqueue(MockResponse(code = 502, body = "Bad Gateway"))
             server.enqueue(MockResponse(code = 200, body = html))
 
             val stories = scraper.search("retry_test", false)
@@ -895,5 +895,22 @@ class WikidichScraperTest {
             assertTrue(requestedQuery.contains("size=501"), "Expected size=501 in query, got: $requestedQuery")
             assertEquals(2, result.totalPages)
             assertEquals(1, result.chapters.size)
+        }
+
+    @Test
+    fun `getChapterContent fails fast after 1 HTTP request on 403, 429, and 503`() =
+        runTest {
+            for (status in listOf(403, 429, 503)) {
+                val before = server.requestCount
+                server.enqueue(MockResponse(code = status, body = "Rate limited"))
+                val thrown =
+                    assertThrows(ScraperException.HttpException::class.java) {
+                        kotlinx.coroutines.runBlocking {
+                            scraper.getChapterContent(server.url("/truyen/sample/c-1").toString())
+                        }
+                    }
+                assertEquals(status, thrown.statusCode)
+                assertEquals(1, server.requestCount - before, "HTTP $status on Wikidich must fail fast in 1 request")
+            }
         }
 }

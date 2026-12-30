@@ -137,4 +137,108 @@ class VieNeuSamplerTest {
         val cleanCodes = arrayOf(IntArray(16) { 10 }, IntArray(16) { 20 })
         assertEquals(2, VieNeuArtifactCatalog.stripEncoderPadFrame(cleanCodes).size)
     }
+
+    // TC-09: 4-acc matVecTranspose, embedRowInto, and zero-alloc sampleWithCounts parity + SamplerScratch bounds
+    @Test
+    fun `TC-09 4-acc matVecTranspose, embedRowInto, and zero-alloc sampleWithCounts match reference semantics`() {
+        // 1. matVecTranspose across non-multiple-of-4 and production dims (1, 3, 7, 768)
+        for (cols in listOf(1, 3, 7, 768)) {
+            val rows = 13
+            val rng = Random(cols * 31)
+            val vec = FloatArray(cols) { (rng.nextFloat() - 0.5f) * 2f }
+            val matrix = FloatArray(rows * cols) { (rng.nextFloat() - 0.5f) * 2f }
+            val actual = FloatArray(rows)
+            VieNeuSampler.matVecTranspose(vec, matrix, rows, cols, actual)
+
+            for (r in 0 until rows) {
+                var expected = 0.0
+                val base = r * cols
+                for (c in 0 until cols) {
+                    expected += vec[c].toDouble() * matrix[base + c].toDouble()
+                }
+                assertEquals(expected.toFloat(), actual[r], 1e-4f, "Mismatch at cols=$cols row=$r")
+            }
+        }
+
+        // 2. embedRowInto matches embedRows bit-for-bit
+        val hiddenSize = 8
+        val numQ = 3
+        val textEmb = FloatArray(4 * hiddenSize) { (it % 7) * 0.1f }
+        val audioEmb = Array(numQ) { q -> FloatArray(4 * hiddenSize) { (q + 1) * 0.2f + (it % 5) * 0.05f } }
+        val anchor = FloatArray(hiddenSize) { 0.3f * it }
+        val row = intArrayOf(2, 1, 1024, 3)
+        val refEmbed = VieNeuSampler.embedRows(arrayOf(row), textEmb, audioEmb, hiddenSize, numQ, 1024, anchor)
+        val fastEmbed = FloatArray(hiddenSize)
+        VieNeuSampler.embedRowInto(row, textEmb, audioEmb, hiddenSize, numQ, 1024, anchor, fastEmbed)
+        assertArrayEquals(refEmbed, fastEmbed, 1e-6f)
+
+        // 3. Greedy sampleWithCounts ignores poisoned >= vSize tail in reused larger SamplerScratch
+        val scratch = SamplerScratch(initialVocabSize = 16, initialTopK = 4)
+        // Poison tail slots [3..15] with Float.MAX_VALUE via a prior larger call
+        val poisonLogits = FloatArray(16) { if (it >= 3) Float.MAX_VALUE else -10f }
+        assertEquals(3, VieNeuSampler.sampleWithCounts(poisonLogits, scratch, temperature = 0f, repetitionPenalty = 1.0f))
+
+        val smallPos = floatArrayOf(2.4f, 2.1f, 0.5f)
+        val smallCounts = intArrayOf(1, 0, 0)
+        assertEquals(
+            1,
+            VieNeuSampler.sampleWithCounts(
+                logits = smallPos,
+                scratch = scratch,
+                temperature = 0f,
+                repetitionPenalty = 1.2f,
+                penalizedCounts = smallCounts,
+            ),
+        )
+        val smallNeg = floatArrayOf(-1.0f, -1.1f, -5.0f)
+        assertEquals(
+            1,
+            VieNeuSampler.sampleWithCounts(
+                logits = smallNeg,
+                scratch = scratch,
+                temperature = 0f,
+                repetitionPenalty = 1.2f,
+                penalizedCounts = smallCounts,
+            ),
+        )
+
+        // 4. Nucleus sampleWithCounts matches sample + activeTokens identically for topK = 0 (lazy grow to vSize) and topK = 25
+        val history = RepetitionHistory(numQuantizers = 2, window = 64, vocabSize = 64)
+        history.add(0, 2)
+        history.add(0, 7)
+        history.add(0, 19)
+        val rngInit = Random(123)
+        val logits64 = FloatArray(64) { (rngInit.nextFloat() - 0.5f) * 6f }
+        val active = history.activeTokens(0)
+        val counts = history.countsFor(0)
+
+        for (topK in listOf(0, 25)) {
+            val rRef = Random(42)
+            val rFast = Random(42)
+            for (step in 0 until 25) {
+                val expected =
+                    VieNeuSampler.sample(
+                        logits = logits64,
+                        temperature = 0.8f,
+                        topK = topK,
+                        topP = 0.95f,
+                        repetitionPenalty = 1.2f,
+                        penalizedTokens = active,
+                        random = rRef,
+                    )
+                val actual =
+                    VieNeuSampler.sampleWithCounts(
+                        logits = logits64,
+                        scratch = scratch,
+                        temperature = 0.8f,
+                        topK = topK,
+                        topP = 0.95f,
+                        repetitionPenalty = 1.2f,
+                        penalizedCounts = counts,
+                        random = rFast,
+                    )
+                assertEquals(expected, actual, "Mismatch at topK=$topK step=$step")
+            }
+        }
+    }
 }

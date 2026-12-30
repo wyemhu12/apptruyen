@@ -55,6 +55,57 @@ fun ReadingStatsScreen(
             ) {
                 CircularProgressIndicator()
             }
+        } else if (state.error != null) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    Text(
+                        text = state.error.orEmpty(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                    OutlinedButton(onClick = { viewModel.refresh() }) {
+                        Text("Thử lại")
+                    }
+                }
+            }
+        } else if (!state.hasAnyStats) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    Icon(
+                        Icons.Default.AutoStories,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp),
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                    )
+                    Text(
+                        text = "Chưa có dữ liệu thống kê.\nHãy bắt đầu đọc truyện để theo dõi thói quen đọc!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
         } else {
             LazyColumn(
                 modifier =
@@ -256,9 +307,9 @@ private fun WeeklyBarChart(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
-                    // Time label above bar
+                    // Time label above bar (outside fillMaxHeight bar area to prevent overflow)
                     if (dayStat.timeMs > 0) {
                         Text(
                             text = formatShortDuration(dayStat.timeMs),
@@ -266,19 +317,29 @@ private fun WeeklyBarChart(
                             color = barColor,
                             textAlign = TextAlign.Center,
                         )
+                    } else {
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    // Bar
+                    // Isolated bar box inside weighted space
                     Box(
                         modifier =
                             Modifier
-                                .width(28.dp)
-                                .fillMaxHeight(animatedFraction)
-                                .background(
-                                    color = if (dayStat.timeMs > 0) barColor else barColor.copy(alpha = 0.15f),
-                                    shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp),
-                                ),
-                    )
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .width(28.dp)
+                                    .fillMaxHeight(animatedFraction)
+                                    .background(
+                                        color = if (dayStat.timeMs > 0) barColor else barColor.copy(alpha = 0.15f),
+                                        shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp),
+                                    ),
+                        )
+                    }
                 }
             }
         }
@@ -308,10 +369,11 @@ private fun formatDuration(ms: Long): String {
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     return when {
-        hours > 0 -> "${hours}h ${minutes}p"
-        minutes > 0 -> "$minutes phút"
+        hours > 0 && minutes > 0 -> "${hours}h ${minutes}p"
+        hours > 0 -> "${hours}h"
+        minutes > 0 -> "${minutes}p"
         totalSeconds > 0 -> "${totalSeconds}s"
-        else -> "0 phút"
+        else -> "0p"
     }
 }
 

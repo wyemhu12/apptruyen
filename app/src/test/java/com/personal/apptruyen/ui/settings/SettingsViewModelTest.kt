@@ -621,4 +621,52 @@ class SettingsViewModelTest {
                 viewModel.state.first().ttsEngineMode,
             )
         }
+
+    @Test
+    fun `fontFamily, lineSpacing, and autoScrollSpeed read from and persist to datastore`() =
+        runTest {
+            val prefsFlow =
+                kotlinx.coroutines.flow.MutableStateFlow<Preferences>(
+                    preferencesOf(
+                        SettingsKeys.FONT_FAMILY to 2, // BE_VIETNAM_PRO
+                        SettingsKeys.LINE_SPACING to 1.8f,
+                        SettingsKeys.AUTO_SCROLL_SPEED to 6,
+                    ),
+                )
+            every { dataStore.data } returns prefsFlow
+            coEvery { dataStore.updateData(any()) } coAnswers {
+                val transform = firstArg<suspend (Preferences) -> Preferences>()
+                val updated = transform(prefsFlow.value)
+                prefsFlow.value = updated
+                updated
+            }
+
+            viewModel = createViewModel()
+            val initial = viewModel.state.first()
+            assertEquals(com.personal.apptruyen.ui.reader.ReaderViewModel.ReaderFontFamily.BE_VIETNAM_PRO, initial.fontFamily)
+            assertEquals(1.8f, initial.lineSpacing, 0.01f)
+            assertEquals(6, initial.autoScrollSpeed)
+
+            viewModel.setFontFamily(com.personal.apptruyen.ui.reader.ReaderViewModel.ReaderFontFamily.ROBOTO)
+            viewModel.setLineSpacing(3.0f) // clamped to 2.2f
+            viewModel.setAutoScrollSpeed(15) // clamped to 10
+            advanceUntilIdle()
+
+            val updated = viewModel.state.first()
+            assertEquals(com.personal.apptruyen.ui.reader.ReaderViewModel.ReaderFontFamily.ROBOTO, updated.fontFamily)
+            assertEquals(2.2f, updated.lineSpacing, 0.01f)
+            assertEquals(10, updated.autoScrollSpeed)
+        }
+
+    @Test
+    fun `init calls refreshStatusAsync instead of synchronous refreshStatus`() =
+        runTest {
+            every { dataStore.data } returns flowOf(preferencesOf())
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+
+            coVerify(exactly = 1) { vieNeuModelManager.refreshStatusAsync() }
+            verify(exactly = 0) { vieNeuModelManager.refreshStatus() }
+        }
 }

@@ -22,6 +22,7 @@ import com.personal.apptruyen.data.model.ProgressBackup
 import com.personal.apptruyen.data.model.SearchBackup
 import com.personal.apptruyen.data.model.StatsBackup
 import com.personal.apptruyen.data.model.StoryBackup
+import com.personal.apptruyen.util.TextReplacementHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,6 +32,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
+import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -39,6 +41,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -76,6 +79,32 @@ class BackupRepository
             const val MAX_ZIP_ENTRIES = 500_000
             private const val IO_BUFFER_SIZE = 8 * 1024
             internal val CHAPTER_ENTRY_REGEX = Regex("^chapters/([^/]+)/(\\d+)\\.txt$")
+
+            internal fun mergeStoryReplacements(
+                existingJson: String,
+                backupJson: String,
+            ): String {
+                if (existingJson.isBlank()) return backupJson
+                if (backupJson.isBlank()) return existingJson
+                val existingItems = TextReplacementHelper.parseReplacementItems(existingJson)
+                val backupItems = TextReplacementHelper.parseReplacementItems(backupJson)
+                if (existingItems.isEmpty()) return backupJson
+                if (backupItems.isEmpty()) return existingJson
+                val seen =
+                    existingItems
+                        .mapTo(HashSet()) { item ->
+                            val key = if (item.caseSensitive) item.from else item.from.lowercase(Locale.ROOT)
+                            key to item.caseSensitive
+                        }
+                val merged = existingItems.toMutableList()
+                for (item in backupItems) {
+                    val key = if (item.caseSensitive) item.from else item.from.lowercase(Locale.ROOT)
+                    if (seen.add(key to item.caseSensitive)) {
+                        merged.add(item)
+                    }
+                }
+                return TextReplacementHelper.serializeReplacementItems(merged)
+            }
         }
 
         private data class PendingChapterContent(
@@ -380,7 +409,7 @@ class BackupRepository
                                     CHAPTER_ENTRY_REGEX.matchEntire(name)
                                         ?: throw IllegalArgumentException("Đường dẫn chương trong bản sao lưu không hợp lệ")
                                 val chapterNum = match.groupValues[2].toIntOrNull()
-                                if (chapterNum == null || chapterNum <= 0) {
+                                if (chapterNum == null || chapterNum < 0) {
                                     throw IllegalArgumentException("Số chương trong bản sao lưu không hợp lệ")
                                 }
                                 drainEntryBounded(zip, MAX_CHAPTER_ENTRY_BYTES, addUncompressedBytes)
@@ -405,6 +434,7 @@ class BackupRepository
 
                 // ── Pha 2a: Ghi nguyên tử Metadata vào Room trong 1 Write Transaction ──
                 onProgress("Đang khôi phục truyện...")
+                val validStoryIds = HashSet<String>()
                 transactionRunner.withWriteTransaction {
                     for (storyBackup in data.stories) {
                         val existing = storyDao.getStoryById(storyBackup.id)
@@ -431,13 +461,25 @@ class BackupRepository
                                     storyReplacementsEnabled =
                                         existing.storyReplacementsEnabled || storyBackup.storyReplacementsEnabled,
                                     storyCustomReplacements =
-                                        existing.storyCustomReplacements.ifBlank { storyBackup.storyCustomReplacements },
+                                        mergeStoryReplacements(
+                                            existing.storyCustomReplacements,
+                                            storyBackup.storyCustomReplacements,
+                                        ),
                                 ),
                             )
                         }
                     }
 
-                    for (batch in data.chapters.chunked(IMPORT_CHAPTER_BATCH_SIZE)) {
+                    storyDao.getAllStoriesOnce().forEach { validStoryIds.add(it.id) }
+                    data.stories.forEach { validStoryIds.add(it.id) }
+
+                    val validChapters = data.chapters.filter { it.storyId in validStoryIds }
+                    val skippedChapters = data.chapters.size - validChapters.size
+                    if (skippedChapters > 0) {
+                        Timber.w("Skipped %d orphan chapter entries during backup restore", skippedChapters)
+                    }
+
+                    for (batch in validChapters.chunked(IMPORT_CHAPTER_BATCH_SIZE)) {
                         val entities =
                             batch.map { ch ->
                                 ChapterEntity(
@@ -454,7 +496,12 @@ class BackupRepository
                     }
 
                     onProgress("Đang khôi phục tiến trình đọc...")
-                    for (progressBackup in data.readingProgress) {
+                    val validProgress = data.readingProgress.filter { it.storyId in validStoryIds }
+                    val skippedProgress = data.readingProgress.size - validProgress.size
+                    if (skippedProgress > 0) {
+                        Timber.w("Skipped %d orphan progress entries during backup restore", skippedProgress)
+                    }
+                    for (progressBackup in validProgress) {
                         val existingProgress = progressDao.getProgress(progressBackup.storyId)
                         if (existingProgress == null ||
                             progressBackup.lastReadTimestamp > existingProgress.lastReadTimestamp
@@ -521,6 +568,11 @@ class BackupRepository
                         val match = CHAPTER_ENTRY_REGEX.matchEntire(entry.name)
                         if (match != null) {
                             val storyId = match.groupValues[1]
+                            if (storyId !in validStoryIds) {
+                                zip.closeEntry()
+                                entry = zip.nextEntry
+                                continue
+                            }
                             val chapterNumber = match.groupValues[2].toInt()
                             val contentBytes = readEntryBytesBounded(zip, MAX_CHAPTER_ENTRY_BYTES)
                             if (contentBytes.isNotEmpty()) {

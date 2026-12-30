@@ -773,4 +773,60 @@ class StoryDetailViewModelTest {
                 Dispatchers.resetMain()
             }
         }
+
+    @Test
+    fun `downloadAll emits snackbar when already downloaded and when DownloadService start fails`() =
+        runTest {
+            val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+            Dispatchers.setMain(testDispatcher)
+            mockkObject(Screen.StoryDetail)
+            mockkObject(DownloadService)
+            try {
+                every { Screen.StoryDetail.decodeUrl(any()) } answers { firstArg() }
+                val repo = mockk<IStoryRepository>(relaxed = true)
+                val textRepo = mockk<ITextReplacementRepository>(relaxed = true)
+                val progressRepo = mockk<IReadingProgressRepository>(relaxed = true)
+                val app = mockk<Application>(relaxed = true)
+                val sampleStory = Story(id = "s1", slug = "s1", title = "Truyện 1", url = "https://sstruyen.pics/truyen/s1", totalChapters = 1)
+                val downloadedOnly = listOf(Chapter("s1", 1, "Chương 1", "https://sstruyen.pics/c1", isDownloaded = true))
+                val chaptersFlow = MutableStateFlow(downloadedOnly)
+
+                coEvery { repo.getStoryDetail(any()) } returns sampleStory
+                coEvery { repo.getFirstPageChapterList(any(), any()) } returns Pair(downloadedOnly, 1)
+                every { repo.observeChapters("s1") } returns chaptersFlow
+                every { repo.observeStory(any()) } returns emptyFlow()
+                coEvery { progressRepo.getReadingProgress(any()) } returns null
+                every { progressRepo.observeReadingProgress(any()) } returns emptyFlow()
+
+                val vm =
+                    StoryDetailViewModel(
+                        savedStateHandle = SavedStateHandle(mapOf("storyId" to "s1", "storyUrl" to sampleStory.url)),
+                        repository = repo,
+                        textReplacementRepository = textRepo,
+                        readingProgressRepository = progressRepo,
+                        application = app,
+                    )
+                advanceUntilIdle()
+
+                // All chapters downloaded -> snackbar message (no error wipe)
+                vm.downloadAll()
+                advanceUntilIdle()
+                assertEquals("Các chương này đã được tải đầy đủ", vm.state.value.snackbarMessage)
+                assertNull(vm.state.value.error)
+                vm.clearSnackbarMessage()
+                assertNull(vm.state.value.snackbarMessage)
+
+                // Start fails -> snackbar message instead of full-screen error
+                chaptersFlow.value = listOf(Chapter("s1", 1, "Chương 1", "https://sstruyen.pics/c1", isDownloaded = false))
+                every { DownloadService.startDownload(any(), any(), any(), any()) } returns false
+                vm.downloadAll()
+                advanceUntilIdle()
+                assertNotNull(vm.state.value.snackbarMessage)
+                assertNull(vm.state.value.error)
+            } finally {
+                unmockkObject(DownloadService)
+                unmockkObject(Screen.StoryDetail)
+                Dispatchers.resetMain()
+            }
+        }
 }

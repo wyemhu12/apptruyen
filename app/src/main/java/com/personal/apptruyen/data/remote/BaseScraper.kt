@@ -4,6 +4,7 @@ import com.personal.apptruyen.data.model.Chapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -11,6 +12,7 @@ import org.jsoup.nodes.Document
 import timber.log.Timber
 import java.io.IOException
 import java.util.Collections
+import java.util.Locale
 
 /**
  * Abstract base class cho tất cả web scrapers.
@@ -65,13 +67,18 @@ abstract class BaseScraper(
     // HTTP fetching
     // ══════════════════════════════════════════════════
 
-    internal fun isRetryableScraperException(e: ScraperException): Boolean =
+    override val handlesInternalRetries: Boolean = true
+
+    protected open val nonRetryableHttpCodes: Set<Int> = emptySet()
+
+    protected open fun isRetryableScraperException(e: ScraperException): Boolean =
         when (e) {
             is ScraperException.NetworkException,
             is ScraperException.CacheException,
             -> true
             is ScraperException.HttpException ->
-                e.statusCode == 408 || e.statusCode == 429 || e.statusCode in 500..599
+                e.statusCode !in nonRetryableHttpCodes &&
+                    (e.statusCode == 408 || e.statusCode == 429 || e.statusCode in 500..599)
             is ScraperException.ParseException,
             is ScraperException.CircuitOpenException,
             is ScraperException.LoginRequiredException,
@@ -208,14 +215,22 @@ abstract class BaseScraper(
      * Strip HTML tags and normalize newlines.
      * Used by getStoryDetail() description and extractChapterText().
      */
-    protected fun cleanHtml(html: String): String =
-        html
-            .replace(CLEAN_BR_REGEX, "\n")
-            .replace(CLEAN_P_OPEN_REGEX, "\n")
-            .replace("</p>", "\n")
-            .replace(CLEAN_TAG_REGEX, "")
-            .replace(CLEAN_NEWLINES_REGEX, "\n\n")
-            .trim()
+    protected fun cleanHtml(html: String): String {
+        var cleaned =
+            html
+                .replace(CLEAN_BR_REGEX, "\n")
+                .replace(CLEAN_P_OPEN_REGEX, "\n")
+                .replace("</p>", "\n", ignoreCase = true)
+        for (pass in 0 until MAX_CLEAN_HTML_PASSES) {
+            val next = cleaned.replace(CLEAN_TAG_REGEX, "")
+            if (next == cleaned) break
+            cleaned = next
+        }
+        if (CLEAN_TAG_REGEX.containsMatchIn(cleaned)) {
+            cleaned = cleaned.replace("<", "").replace(">", "")
+        }
+        return cleaned.replace(CLEAN_NEWLINES_REGEX, "\n\n").trim()
+    }
 
     /**
      * Make a relative URL absolute using [baseUrl].
@@ -349,15 +364,14 @@ abstract class BaseScraper(
      * Returns empty string if URL is null, blank, or not HTTP.
      */
     protected fun validateCoverUrl(url: String?): String {
-        val valid = url?.trim()?.takeIf { it.isNotBlank() && it.startsWith("http") } ?: return ""
-        return if (
-            valid.startsWith("http://") &&
-            !valid.startsWith("http://localhost") &&
-            !valid.startsWith("http://127.0.0.1")
-        ) {
-            "https://${valid.removePrefix("http://")}"
-        } else {
-            valid
+        val valid =
+            url?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            } ?: return ""
+        return when {
+            valid.startsWith("https://", ignoreCase = true) -> "https://${valid.substring(8)}"
+            isLocalhostHttpUrl(valid) -> valid
+            else -> "https://${valid.substring(7)}"
         }
     }
 
@@ -372,6 +386,7 @@ abstract class BaseScraper(
         const val INITIAL_BACKOFF_MS = 1000L
         const val MIN_CONTENT_LENGTH = 50
         const val CACHE_TTL_MS = 10 * 60 * 1000L
+        const val MAX_CLEAN_HTML_PASSES = 16
 
         val DEFAULT_CONTENT_SELECTORS =
             listOf(
@@ -386,9 +401,16 @@ abstract class BaseScraper(
             )
 
         // Cached regex patterns — avoid recompilation per call
-        val CLEAN_BR_REGEX = Regex("<br\\s*/?>")
-        val CLEAN_P_OPEN_REGEX = Regex("<p[^>]*>")
+        val CLEAN_BR_REGEX = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+        val CLEAN_P_OPEN_REGEX = Regex("<p[^>]*>", RegexOption.IGNORE_CASE)
         val CLEAN_TAG_REGEX = Regex("<[^>]+>")
         val CLEAN_NEWLINES_REGEX = Regex("\n{3,}")
+
+        internal fun isLocalhostHttpUrl(url: String): Boolean {
+            val httpUrl = url.trim().toHttpUrlOrNull() ?: return false
+            if (httpUrl.scheme != "http") return false
+            val host = httpUrl.host.lowercase(Locale.ROOT)
+            return host == "localhost" || host == "127.0.0.1"
+        }
     }
 }

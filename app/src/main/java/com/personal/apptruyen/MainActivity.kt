@@ -15,11 +15,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.apptruyen.ui.navigation.AppNavigation
 import com.personal.apptruyen.ui.settings.AppThemeMode
 import com.personal.apptruyen.ui.theme.AppTruyenTheme
@@ -43,8 +43,8 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermission()
 
         setContent {
-            val themeMode by themeViewModel.appThemeMode.collectAsState()
-            val dynamicColor by themeViewModel.dynamicColor.collectAsState()
+            val themeMode by themeViewModel.appThemeMode.collectAsStateWithLifecycle()
+            val dynamicColor by themeViewModel.dynamicColor.collectAsStateWithLifecycle()
             val windowSizeClass = calculateWindowSizeClass(this)
             val isDark =
                 when (themeMode) {

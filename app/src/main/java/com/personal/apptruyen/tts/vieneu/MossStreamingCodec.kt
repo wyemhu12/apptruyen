@@ -125,6 +125,18 @@ class MossStreamingCodec(
     private val intSlots: List<IntStateSlot>
     private val floatSlots: List<FloatStateSlot>
 
+    private var codesBuf: IntBuffer =
+        ByteBuffer
+            .allocateDirect(INITIAL_CODES_CAPACITY * Int.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder())
+            .asIntBuffer()
+
+    private val lengthsBuf: IntBuffer =
+        ByteBuffer
+            .allocateDirect(Int.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder())
+            .asIntBuffer()
+
     init {
         val ints = ArrayList<IntStateSlot>(spec.transformerOffsets.size + spec.attentionCaches.size * 2)
         val floats = ArrayList<FloatStateSlot>(spec.attentionCaches.size * 2)
@@ -188,25 +200,19 @@ class MossStreamingCodec(
         val k = frames.size
         if (k == 0) return FloatArray(0)
 
-        val codesBuf =
-            ByteBuffer
-                .allocateDirect(k * numQuantizers * Int.SIZE_BYTES)
-                .order(ByteOrder.nativeOrder())
-                .asIntBuffer()
+        val totalCodes = k * numQuantizers
+        ensureCodesCapacity(totalCodes)
+        codesBuf.clear()
         for (f in frames) {
             for (q in 0 until numQuantizers) {
                 codesBuf.put(f[q])
             }
         }
-        codesBuf.rewind()
+        codesBuf.flip()
 
-        val lengthsBuf =
-            ByteBuffer
-                .allocateDirect(Int.SIZE_BYTES)
-                .order(ByteOrder.nativeOrder())
-                .asIntBuffer()
-        lengthsBuf.put(0, k)
-        lengthsBuf.rewind()
+        lengthsBuf.clear()
+        lengthsBuf.put(k)
+        lengthsBuf.flip()
 
         val inputs = LinkedHashMap<String, OnnxTensor>(intSlots.size + floatSlots.size + 2)
         val created = ArrayList<OnnxTensor>(intSlots.size + floatSlots.size + 2)
@@ -287,7 +293,23 @@ class MossStreamingCodec(
         }
     }
 
+    private fun ensureCodesCapacity(requiredElements: Int) {
+        if (codesBuf.capacity() >= requiredElements) return
+        val maxElements = (Int.MAX_VALUE / Int.SIZE_BYTES).toLong()
+        require(requiredElements.toLong() <= maxElements) {
+            "Requested codesBuf capacity $requiredElements exceeds direct ByteBuffer limit"
+        }
+        val doubled = codesBuf.capacity().toLong() * 2L
+        val targetElements = maxOf(requiredElements.toLong(), doubled).coerceAtMost(maxElements).toInt()
+        codesBuf =
+            ByteBuffer
+                .allocateDirect(targetElements * Int.SIZE_BYTES)
+                .order(ByteOrder.nativeOrder())
+                .asIntBuffer()
+    }
+
     companion object {
+        private const val INITIAL_CODES_CAPACITY = 16 * 16
         private val json = Json { ignoreUnknownKeys = true }
     }
 }

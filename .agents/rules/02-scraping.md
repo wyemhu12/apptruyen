@@ -3,7 +3,7 @@ trigger: model_decision
 description: Apply when creating or modifying story scrapers, selectors, HTTP/DoH, cookies, or source authentication in data/remote/.
 ---
 
-# 04 — Story Scraping & Source Auth Invariants
+# 02 — Story Scraping & Source Auth Invariants
 
 > Detailed selector/URL reference: [docs/scraping.md](../../docs/scraping.md). Active sources: **SsTruyện** (`sstruyen.pics`, `api.sstruyen.pics`, `file.sstruyen.pics`) and **Wikidich** (`wikicv.org`).
 
@@ -20,6 +20,6 @@ description: Apply when creating or modifying story scrapers, selectors, HTTP/Do
 - Respect `ScraperCircuitBreaker` and per-source rate limits (e.g., sequential `15–20s` delay + fail-fast on HTTP `403`/`429`/`503` for Wikidich; bounded batch `4` for SsTruyện).
 
 ## Cookies, Auth & Offline Tests
-- Keep cookies/sessions isolated in `CookieStore` / `CookieManager`; NEVER log cookies or export them into crash logs or ZIP backups. `data/remote/cookie/` and `data/remote/auth/` are always user-gated.
+- Keep cookies/sessions isolated in `CookieStore` / `CookieManager`; NEVER log cookies or export them into crash logs or ZIP backups. `data/remote/cookie/` and `data/remote/auth/` are guarded.
 - Expired sessions emit `LoginRequiredException` (Vietnamese re-login prompt); never retry auth failures infinitely.
 - Unit-test every scraper offline with HTML fixtures or `MockWebServer` (search, detail, chapter list, chapter content, and empty/error/login pages); never hit live sites in unit tests.

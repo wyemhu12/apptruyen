@@ -615,4 +615,24 @@ class SsTruyenScraperTest {
             assertEquals("sstruyen_linh-vu-thien-ha", stories.first().id)
             assertEquals("Linh Vũ Thiên Hạ", stories.first().title)
         }
+
+    @Test
+    fun `upgradeLegacyHttpUrl upgrades remote http URLs to https while preserving localhost`() {
+        assertEquals(
+            "https://sstruyen.net/truyen/tien-nghich/chuong-1/",
+            scraper.upgradeLegacyHttpUrl("http://sstruyen.net/truyen/tien-nghich/chuong-1/"),
+        )
+        assertEquals(
+            "https://sstruyen.pics/doc-truyen/tien-nghich-chuong-1",
+            scraper.upgradeLegacyHttpUrl("http://sstruyen.pics/doc-truyen/tien-nghich-chuong-1"),
+        )
+        assertEquals(
+            "http://localhost:8080/truyen/tien-nghich/chuong-1/",
+            scraper.upgradeLegacyHttpUrl("http://localhost:8080/truyen/tien-nghich/chuong-1/"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/truyen/tien-nghich/chuong-1/",
+            scraper.upgradeLegacyHttpUrl("http://127.0.0.1:8080/truyen/tien-nghich/chuong-1/"),
+        )
+    }
 }

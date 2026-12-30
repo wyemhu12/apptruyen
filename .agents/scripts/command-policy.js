@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isSecretPath, resolveRealPath, toPosix } from "./guard-paths.js";
+import { hasUnsafeWindowsPathQuirks, isSecretPath, resolveRealPath, toPosix } from "./guard-paths.js";
 
 export const ACTIVE_SOURCE_HOSTS = Object.freeze([
   "sstruyen.pics",
@@ -29,10 +29,11 @@ export const GRADLE_VERIFY_TASKS = new Set([
 export const GRADLE_POST_APPROVAL_TASKS = new Set(["ktlintFormat", "clean", "installDebug"]);
 export const GRADLE_ALWAYS_ASK_TASKS = new Set(["assembleRelease", "bundleRelease"]);
 
-const GRADLE_SAFE_FLAG_RE =
+export const GRADLE_SAFE_FLAG_RE =
   /^(?:--info|--stacktrace|--no-daemon|--offline|--console=plain|--rerun-tasks|--continue|--tests|--configuration|--dependency|-q|--quiet|--warning-mode=\w+)$/;
 
-const GRADLE_VALUE_FLAGS = new Set(["--tests", "--configuration", "--dependency"]);
+export const GRADLE_VALUE_FLAGS = new Set(["--tests", "--configuration", "--dependency"]);
+export const GRADLE_BAT_UNSAFE_VALUE_RE = /[\^%!,]/;
 const ALL_KNOWN_GRADLE_TASKS = new Set([
   ...GRADLE_VERIFY_TASKS,
   ...GRADLE_POST_APPROVAL_TASKS,
@@ -49,7 +50,7 @@ const ALL_KNOWN_GRADLE_TASKS = new Set([
   "connectedDebugAndroidTest",
 ]);
 
-const GIT_READONLY_SUBCOMMANDS = new Set(["status", "diff", "log", "show", "blame", "branch", "rev-parse"]);
+const GIT_READONLY_SUBCOMMANDS = new Set(["status", "diff", "log", "show", "blame", "branch", "rev-parse", "grep", "ls-files"]);
 const GIT_BRANCH_READONLY_FLAGS = new Set([
   "--list",
   "-l",
@@ -92,7 +93,7 @@ const SAFE_SUFFIXES = [
 const SHELL_ESCAPE_HATCHES_RE = /&&|\|\||[;|&<>`]|\$\(|@\(|>>?|\btee\b|\bOut-File\b|\bSet-Content\b|\bAdd-Content\b/i;
 const MUTATING_FLAGS_RE = /--fix\b|--write\b|--force\b|--output\b|(?:^|\s)-i\b/;
 const SECRET_REFERENCE_RE =
-  /keystore|\.jks\b|local\.properties|(?:^|[\s\\/:-])\.env(?:\b|\.)|printenv|\benv:|Get-ChildItem\s+env|\.ssh\b|\.claude\b|git-credentials|\.gradle[\\/]gradle\.properties|hkcu:|hklm:|\.android\b|adbkey|\.config[\\/]gh\b/i;
+  /keystore|\.jks\b|local\.properties|(?:^|[\s\\/:"',=;-])\.env(?:\b|\.)|printenv|\benv:|Get-ChildItem\s+env|\.ssh\b|\.claude\b|git-credentials|\.gradle[\\/]gradle\.properties|hkcu:|hklm:|\.android\b|adbkey|\.config[\\/]gh\b|\bgoogle-services\.json\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b/i;
 
 const RESERVED_DEVICE_RE = /^(?:nul|con|prn|aux|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 const READ_CMDLETS = new Set([
@@ -107,8 +108,11 @@ const READ_CMDLETS = new Set([
 function tokenReferencesSecret(tok) {
   if (isSecretPath(tok)) return true;
   return String(tok)
-    .split(/[:=]/)
-    .some((part) => Boolean(part) && isSecretPath(part));
+    .split(/[:=,]/)
+    .some((part) => {
+      const trimmed = part.trim();
+      return Boolean(trimmed) && isSecretPath(trimmed);
+    });
 }
 
 export function stripSafeSuffixes(command) {
@@ -208,6 +212,7 @@ export function tokenizeCommand(command) {
 
 function isSafeRepoOperand(raw, repoRoot, { rejectColon = true, rejectTilde = false } = {}) {
   if (typeof raw !== "string" || !raw) return false;
+  if (hasUnsafeWindowsPathQuirks(raw) || /^[A-Za-z]:(?![\\/])/.test(raw)) return false;
   if (rejectTilde ? /[*?[\]~$]/.test(raw) : /[*?[\]$]/.test(raw)) return false;
   if (rejectColon && raw.includes(":")) return false;
   if (!rejectColon && /^[A-Za-z]{2,}:/.test(raw)) return false;
@@ -246,11 +251,17 @@ function evaluateGradle(tokens, isPlanApproved) {
   if (!tokens || tokens.length < 2) return null;
   const exe = toPosix(tokens[0].text).replace(/^\.\//, "").toLowerCase();
   if (exe !== "gradlew" && exe !== "gradlew.bat") return null;
+  if (tokens[0].quoted) {
+    return { decision: "ask", reason: "Quoted Gradle executable is not allowed" };
+  }
 
   let sawTask = false;
   let needsPostApproval = false;
 
   for (let i = 1; i < tokens.length; i += 1) {
+    if (tokens[i].quoted) {
+      return { decision: "ask", reason: `Quoted Gradle argument is not allowed: ${tokens[i].text}` };
+    }
     const token = tokens[i].text;
     if (token.startsWith("-")) {
       if (!GRADLE_SAFE_FLAG_RE.test(token)) {
@@ -261,9 +272,9 @@ function evaluateGradle(tokens, isPlanApproved) {
         if (i >= tokens.length) {
           return { decision: "ask", reason: `Missing value for Gradle flag ${token}` };
         }
-        const val = tokens[i].text;
-        if (val.startsWith("-")) {
-          return { decision: "ask", reason: `Invalid flag value after ${token}: ${val}` };
+        const val = tokens[i].text.trim();
+        if (!val || val.startsWith("-") || GRADLE_BAT_UNSAFE_VALUE_RE.test(val)) {
+          return { decision: "ask", reason: `Invalid flag value after ${token}: ${tokens[i].text}` };
         }
         const normalizedAsTask = val.replace(/^(?::?[\w-]+)*:/, "");
         if (ALL_KNOWN_GRADLE_TASKS.has(normalizedAsTask)) {
@@ -343,7 +354,10 @@ function isAllowedNodeCommand(tokens) {
     return tokens.slice(2).every((t) => {
       if (t.quoted) return false;
       const target = toPosix(t.text);
-      return !target.includes("..") && /^\.agents\/scripts\/[a-z0-9*._-]+\.test\.js$/i.test(target);
+      return (
+        !target.includes("..") &&
+        /^\.agents\/scripts\/(?:hooks\/)?[a-z0-9*._-]+\.test\.js$/i.test(target)
+      );
     });
   }
 
@@ -352,29 +366,40 @@ function isAllowedNodeCommand(tokens) {
     return tokens.length === 2;
   }
 
+  if (scriptPath === "scripts/sync-plans-index.mjs") {
+    return tokens.length === 2 || (tokens.length === 3 && tokens[2].text === "--check");
+  }
+
   if (scriptPath === "scripts/verify-plan.mjs") {
     if (tokens.length !== 3) return false;
     const planArg = toPosix(tokens[2].text);
-    return !planArg.includes("..") && !planArg.includes("*") && /^docs\/plans\/[a-z0-9._-]+\.md$/i.test(planArg);
+    return (
+      !planArg.includes("..") &&
+      !planArg.includes("*") &&
+      /^docs\/plans\/(?:active\/)?[a-z0-9._-]+\.md$/i.test(planArg)
+    );
   }
 
   return false;
 }
 
 function isReadCmdlet(tokens, repoRoot) {
-  if (!tokens || tokens.length === 0) return false;
+  if (!tokens || tokens.length === 0 || tokens[0].quoted) return false;
   const cmd = tokens[0].text.toLowerCase();
   if (!READ_CMDLETS.has(cmd)) return false;
 
+  let sawPattern = false;
+  let sawPath = false;
+
   for (let i = 1; i < tokens.length; i += 1) {
     const t = tokens[i];
-    if (t.quoted) continue;
     const text = t.text;
-    if (text.startsWith("-")) {
+    if (!t.quoted && text.startsWith("-")) {
       const flag = text.toLowerCase();
       if (flag === "-path" || flag === "-literalpath") {
         i += 1;
         if (i >= tokens.length || !isSafeReadPath(tokens[i].text, repoRoot)) return false;
+        sawPath = true;
         continue;
       }
       if (flag === "-totalcount" || flag === "-tail" || flag === "-depth" || flag === "-context") {
@@ -384,12 +409,14 @@ function isReadCmdlet(tokens, repoRoot) {
       }
       if (flag === "-filter") {
         i += 1;
-        if (i >= tokens.length || /[/\\]/.test(tokens[i].text)) return false;
+        if (i >= tokens.length || /[/\\]/.test(tokens[i].text) || tokens[i].text.includes("..")) return false;
         continue;
       }
       if (flag === "-pattern") {
+        if (cmd !== "select-string") return false;
         i += 1;
         if (i >= tokens.length) return false;
+        sawPattern = true;
         continue;
       }
       if (
@@ -403,10 +430,16 @@ function isReadCmdlet(tokens, repoRoot) {
       }
       return false;
     }
+    if (cmd === "select-string" && !sawPattern) {
+      sawPattern = true;
+      continue;
+    }
     if (!isSafeReadPath(text, repoRoot)) {
       return false;
     }
+    sawPath = true;
   }
+  if (cmd === "select-string" && !sawPath) return false;
   return true;
 }
 

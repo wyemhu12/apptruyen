@@ -3,220 +3,56 @@ package com.personal.apptruyen.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.personal.apptruyen.util.TextReplacementItem
 import kotlinx.collections.immutable.ImmutableList
-
-private const val MAX_PREVIEW_ITEMS = 3
-
-/**
- * Khối tóm tắt danh sách thay chữ gọn gàng cho SettingsScreen và ReaderSettingsPanel.
- * Cho phép xem nhanh tối đa 3 quy tắc đầu tiên, mở hộp thoại "Từ điển" toàn màn hình
- * hoặc mở nhanh hộp thoại "Thông tin" để thêm từ mới.
- */
-@Composable
-fun TextReplacementSummarySection(
-    items: ImmutableList<TextReplacementItem>,
-    isGlobal: Boolean,
-    onAdd: (from: String, to: String, caseSensitive: Boolean) -> Unit,
-    onUpdate: (index: Int, expected: TextReplacementItem, from: String, to: String, caseSensitive: Boolean) -> Unit,
-    onRemove: (index: Int, expected: TextReplacementItem) -> Unit,
-    modifier: Modifier = Modifier,
-    onSendToGlobal: ((from: String, to: String, caseSensitive: Boolean) -> Unit)? = null,
-) {
-    var showDictionaryDialog by remember { mutableStateOf(false) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var editingTarget by remember { mutableStateOf<IndexedValue<TextReplacementItem>?>(null) }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (items.isEmpty()) {
-            Text(
-                text = "Chưa có từ tùy chỉnh nào",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            ReplacementPreviewCard(
-                items = items,
-                onClickItem = { indexedItem -> editingTarget = indexedItem },
-                onOpenDictionary = { showDictionaryDialog = true },
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilledTonalButton(
-                onClick = { showDictionaryDialog = true },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.FindReplace,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Từ điển (${items.size})",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            OutlinedButton(
-                onClick = { showAddDialog = true },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Thêm từ",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-
-    if (showDictionaryDialog) {
-        TextReplacementDictionaryDialog(
-            items = items,
-            isGlobal = isGlobal,
-            onAdd = onAdd,
-            onUpdate = onUpdate,
-            onRemove = onRemove,
-            onSendToGlobal = onSendToGlobal,
-            onDismiss = { showDictionaryDialog = false },
-        )
-    }
-
-    if (showAddDialog) {
-        TextReplacementEditDialog(
-            initialItem = null,
-            isGlobal = isGlobal,
-            onSave = { from, to, caseSensitive ->
-                onAdd(from, to, caseSensitive)
-                showAddDialog = false
-            },
-            onDismiss = { showAddDialog = false },
-        )
-    }
-
-    editingTarget?.let { target ->
-        TextReplacementEditDialog(
-            initialItem = target.value,
-            isGlobal = isGlobal,
-            onSave = { from, to, caseSensitive ->
-                onUpdate(target.index, target.value, from, to, caseSensitive)
-                editingTarget = null
-            },
-            onDismiss = { editingTarget = null },
-        )
-    }
-}
-
-@Composable
-private fun ReplacementPreviewCard(
-    items: ImmutableList<TextReplacementItem>,
-    onClickItem: (IndexedValue<TextReplacementItem>) -> Unit,
-    onOpenDictionary: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            items.take(MAX_PREVIEW_ITEMS).forEachIndexed { index, item ->
-                Row(
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onClickItem(IndexedValue(index, item)) }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "\"${item.from}\" → \"${item.to}\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (item.caseSensitive) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.padding(start = 8.dp),
-                        ) {
-                            Text(
-                                text = "Hoa/thường",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-            if (items.size > MAX_PREVIEW_ITEMS) {
-                Text(
-                    text = "Xem tất cả ${items.size} từ trong Từ điển…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenDictionary)
-                            .padding(top = 2.dp, bottom = 2.dp, start = 4.dp),
-                )
-            }
-        }
-    }
-}
 
 /**
  * Hộp thoại toàn màn hình "Từ điển" quản lý danh sách từ thay thế:
@@ -515,7 +351,7 @@ private fun DictionaryTable(
 @Composable
 private fun DictionaryTableHeader(
     showSendToGlobalColumn: Boolean,
-    borderColor: androidx.compose.ui.graphics.Color,
+    borderColor: Color,
 ) {
     Row(
         modifier =
@@ -589,7 +425,7 @@ private fun DictionaryTableHeader(
 private fun DictionaryTableRow(
     indexedItem: IndexedValue<TextReplacementItem>,
     showSendToGlobalColumn: Boolean,
-    borderColor: androidx.compose.ui.graphics.Color,
+    borderColor: Color,
     onRowClick: () -> Unit,
     onToggleCaseSensitive: (Boolean) -> Unit,
     onSendToGlobal: () -> Unit,
@@ -682,151 +518,6 @@ private fun DictionaryTableRow(
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }
-    }
-}
-
-/**
- * Hộp thoại "Thông tin" để thêm mới hoặc chỉnh sửa một mục thay chữ,
- * có câu xem trước trực quan và tùy chọn "Phân biệt hoa thường".
- */
-@Composable
-fun TextReplacementEditDialog(
-    initialItem: TextReplacementItem?,
-    isGlobal: Boolean,
-    onSave: (from: String, to: String, caseSensitive: Boolean) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var fromText by remember(initialItem) { mutableStateOf(initialItem?.from ?: "") }
-    var toText by remember(initialItem) { mutableStateOf(initialItem?.to ?: "") }
-    var caseSensitive by remember(initialItem) {
-        mutableStateOf(initialItem?.caseSensitive ?: false)
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Thông tin",
-                style = MaterialTheme.typography.titleLarge,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        text = {
-            EditDialogBody(
-                fromText = fromText,
-                toText = toText,
-                caseSensitive = caseSensitive,
-                isGlobal = isGlobal,
-                onFromChange = { fromText = it },
-                onToChange = { toText = it },
-                onCaseSensitiveChange = { caseSensitive = it },
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    if (fromText.isNotBlank()) {
-                        onSave(fromText, toText, caseSensitive)
-                    }
-                },
-                enabled = fromText.isNotBlank(),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Lưu lại")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Đóng lại")
-            }
-        },
-    )
-}
-
-@Composable
-private fun EditDialogBody(
-    fromText: String,
-    toText: String,
-    caseSensitive: Boolean,
-    isGlobal: Boolean,
-    onFromChange: (String) -> Unit,
-    onToChange: (String) -> Unit,
-    onCaseSensitiveChange: (Boolean) -> Unit,
-) {
-    val highlightColor = MaterialTheme.colorScheme.primary
-    val previewFrom = fromText.ifBlank { "..." }
-    val previewTo = toText.ifEmpty { "(xóa bỏ)" }
-    val scopeLabel = if (isGlobal) "trong tất cả các bộ truyện" else "trong bộ truyện này"
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text =
-                buildAnnotatedString {
-                    append("Tất cả những từ: ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = highlightColor)) {
-                        append(previewFrom)
-                    }
-                    append(" sẽ được thay bằng ")
-                    withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = highlightColor)) {
-                        append(previewTo)
-                    }
-                    append(" ")
-                    append(scopeLabel)
-                },
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        OutlinedTextField(
-            value = fromText,
-            onValueChange = onFromChange,
-            label = { Text("Từ cần thay thế") },
-            placeholder = { Text("vd: Mây tía") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        OutlinedTextField(
-            value = toText,
-            onValueChange = onToChange,
-            label = { Text("Từ thay thế") },
-            placeholder = { Text("vd: Tử Vân") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onCaseSensitiveChange(!caseSensitive) }
-                    .padding(vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "Phân biệt hoa thường",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Checkbox(
-                checked = caseSensitive,
-                onCheckedChange = onCaseSensitiveChange,
-            )
         }
     }
 }

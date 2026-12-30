@@ -40,6 +40,7 @@ class WikidichScraper
             get() = customBaseUrl ?: "https://wikicv.org"
 
         override val userAgent: String = DESKTOP_UA
+        override val nonRetryableHttpCodes: Set<Int> = setOf(403, 429, 503)
 
         override fun buildExtraHeaders(builder: Request.Builder) {
             builder.header("Referer", "$baseUrl/")
@@ -823,13 +824,15 @@ class WikidichScraper
 
         private fun cleanWatermark(text: String): String = WATERMARK_REGEX.replace(text, "").trim()
 
-        private fun fixUrl(url: String): String =
-            when {
-                url.startsWith("https://") -> url
-                url.startsWith("http://localhost") || url.startsWith("http://127.0.0.1") -> url
-                url.startsWith("http://") -> "https://${url.removePrefix("http://")}"
-                url.startsWith("//") -> "https:$url"
-                url.startsWith("/") -> "$baseUrl$url"
-                else -> "$baseUrl/$url"
+        internal fun fixUrl(url: String): String {
+            val trimmed = url.trim()
+            return when {
+                trimmed.startsWith("https://", ignoreCase = true) -> "https://${trimmed.substring(8)}"
+                isLocalhostHttpUrl(trimmed) -> trimmed
+                trimmed.startsWith("http://", ignoreCase = true) -> "https://${trimmed.substring(7)}"
+                trimmed.startsWith("//") -> "https:$trimmed"
+                trimmed.startsWith("/") -> "$baseUrl$trimmed"
+                else -> "$baseUrl/$trimmed"
             }
+        }
     }

@@ -33,4 +33,13 @@ object TtsPocketModePolicy {
             TtsPlaybackStateMachine.State.Ended,
             -> DoublePressDownAction.NONE
         }
+
+    fun shouldRunSilentPlayer(
+        activeEngineMode: TtsEngineMode,
+        state: TtsPlaybackStateMachine.State,
+    ): Boolean =
+        when (activeEngineMode) {
+            TtsEngineMode.SYSTEM -> isSessionActive(state)
+            TtsEngineMode.VIENEU_TURBO -> state == TtsPlaybackStateMachine.State.BufferingAutoAdvance
+        }
 }

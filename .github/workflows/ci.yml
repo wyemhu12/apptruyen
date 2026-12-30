@@ -28,10 +28,13 @@ jobs:
           node-version: 24
 
       - name: Run Code Freeze Guard & Script Tests
-        run: node --test .agents/scripts/*.test.js
+        run: node --test .agents/scripts/*.test.js .agents/scripts/hooks/*.test.js
 
       - name: Verify Docs Links & Rule Budgets
         run: node scripts/verify-docs.mjs
+
+      - name: Verify Plans Index Sync
+        run: node scripts/sync-plans-index.mjs --check
 
   build-lint-test:
     name: Build, Lint, Test

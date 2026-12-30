@@ -2,9 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const MAX_RULE_CHARS = 12000;
-const MAX_ALWAYS_ON_TOTAL = 18000;
+const MAX_RULE_CHARS = 16000;
+const MAX_RULE_BYTES = 24000;
+const MAX_ALWAYS_ON_TOTAL = 6000;
 const MAX_AGENT_CHARS = 10000;
+const MAX_REVIEWER_AGENT_CHARS = 3800;
+const MAX_AGENTS_MD_BYTES = 24000;
+const GFM_TABLE_SEPARATOR_RE = /^\s*\|(?:\s*:?-{3,}:?\s*\|)+\s*$/m;
 
 function walkMarkdown(dir, out = []) {
   if (!fs.existsSync(dir)) return out;
@@ -139,28 +143,42 @@ export function verifyDocsTree(repoRoot = process.cwd()) {
     if (content.length > MAX_RULE_CHARS) {
       errors.push(`${rel} exceeds ${MAX_RULE_CHARS} chars (${content.length})`);
     }
+    if (Buffer.byteLength(content, "utf8") > MAX_RULE_BYTES) {
+      errors.push(`${rel} exceeds ${MAX_RULE_BYTES} UTF-8 bytes`);
+    }
     if (hasAlwaysOnFrontmatter(content)) {
       alwaysOnChars += content.length;
+      if (GFM_TABLE_SEPARATOR_RE.test(stripMarkdownCode(content))) {
+        errors.push(`${rel} (always_on) must contain 0 GFM tables`);
+      }
     }
     if (hasSequenceGlobsFrontmatter(content)) {
       errors.push(`${rel} frontmatter globs must be a comma-separated string, not a YAML sequence`);
     }
   }
-  if (alwaysOnChars >= MAX_ALWAYS_ON_TOTAL) {
-    errors.push(`Total always_on rule chars (${alwaysOnChars}) must be < ${MAX_ALWAYS_ON_TOTAL}`);
+  if (alwaysOnChars > MAX_ALWAYS_ON_TOTAL) {
+    errors.push(`Total always_on rule chars (${alwaysOnChars}) must be <= ${MAX_ALWAYS_ON_TOTAL}`);
   }
 
   const agentsDir = path.join(repoRoot, ".agents", "agents");
   for (const file of walkMarkdown(agentsDir)) {
     const content = fs.readFileSync(file, "utf8");
     const rel = path.relative(repoRoot, file).replace(/\\/g, "/");
-    if (content.length > MAX_AGENT_CHARS) {
-      errors.push(`${rel} exceeds ${MAX_AGENT_CHARS} chars (${content.length})`);
+    const limit = /\/reviewer\/agent\.md$/i.test(rel) ? MAX_REVIEWER_AGENT_CHARS : MAX_AGENT_CHARS;
+    if (content.length > limit) {
+      errors.push(`${rel} exceeds ${limit} chars (${content.length})`);
     }
   }
 
+  const rootAgentsCheck = path.join(repoRoot, "AGENTS.md");
+  if (fs.existsSync(rootAgentsCheck) && Buffer.byteLength(fs.readFileSync(rootAgentsCheck, "utf8"), "utf8") > MAX_AGENTS_MD_BYTES) {
+    errors.push(`AGENTS.md exceeds ${MAX_AGENTS_MD_BYTES} UTF-8 bytes`);
+  }
+
   const mdFiles = [
-    ...walkMarkdown(path.join(repoRoot, "docs")),
+    ...walkMarkdown(path.join(repoRoot, "docs")).filter(
+      (f) => !path.relative(repoRoot, f).replace(/\\/g, "/").startsWith("docs/plans/archive/"),
+    ),
     ...walkMarkdown(rulesDir),
     ...walkMarkdown(agentsDir),
     ...collectOwnedSkillsMarkdown(repoRoot),

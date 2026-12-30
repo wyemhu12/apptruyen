@@ -89,5 +89,20 @@ class ReadingStatsViewModelTest {
             assertEquals(0, state.todayChapters)
             assertEquals(0L, state.totalTimeMs)
             assertEquals(0, state.streak)
+            assertFalse(state.hasAnyStats)
+        }
+
+    @Test
+    fun `loadStats catches exceptions into Vietnamese error state`() =
+        runTest {
+            coEvery { readingStatsRepository.getRecentStats(7) } throws RuntimeException("DB failed")
+
+            viewModel = ReadingStatsViewModel(readingStatsRepository)
+            advanceUntilIdle()
+
+            val state = viewModel.state.value
+            assertFalse(state.isLoading)
+            assertEquals("Không thể tải dữ liệu thống kê. Vui lòng thử lại.", state.error)
+            assertFalse(state.hasAnyStats)
         }
 }

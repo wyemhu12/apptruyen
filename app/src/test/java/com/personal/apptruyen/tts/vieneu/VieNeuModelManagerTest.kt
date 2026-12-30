@@ -180,6 +180,10 @@ class VieNeuModelManagerTest {
             val lowDiskErr = lowDiskManager.state.value as VieNeuModelDownloadState.Error
             assertTrue(lowDiskErr.message.contains("Không đủ dung lượng"), lowDiskErr.message)
 
+            // Wait briefly and confirm delayed init scan never overwrites Error back to NotDownloaded
+            delay(100L)
+            assertTrue(lowDiskManager.state.value is VieNeuModelDownloadState.Error)
+
             // 2. Tampered binary (exact same byte length, modified content) fails SHA-256 and leaves no corrupt final or .part file
             payloads["/bin_0"] = "TAMPERED_DATA_00".toByteArray()
             server.dispatcher =

@@ -55,6 +55,7 @@ class StoryRepositoryTest {
         every { source.sourceName } returns "TruyenCom"
         every { source.baseUrl } returns "https://truyencom.com"
         every { source.legacyHosts } returns emptyList()
+        every { source.handlesInternalRetries } returns false
 
         storyDao = mockk(relaxed = true)
         chapterDao = mockk(relaxed = true)

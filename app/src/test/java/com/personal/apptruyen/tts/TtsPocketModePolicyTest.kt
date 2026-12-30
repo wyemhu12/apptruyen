@@ -108,4 +108,39 @@ class TtsPocketModePolicyTest {
             TtsPocketModePolicy.resolveDoublePressDownAction(TtsPlaybackStateMachine.State.Ended),
         )
     }
+
+    @Test
+    fun `TC-11 shouldRunSilentPlayer disables silent loop during active VieNeu playback and preserves System plus BufferingAutoAdvance`() {
+        val systemExpected =
+            mapOf(
+                TtsPlaybackStateMachine.State.Playing to true,
+                TtsPlaybackStateMachine.State.Paused to true,
+                TtsPlaybackStateMachine.State.BufferingAutoAdvance to true,
+                TtsPlaybackStateMachine.State.PausedDuringAutoAdvance to true,
+                TtsPlaybackStateMachine.State.Idle to false,
+                TtsPlaybackStateMachine.State.Ended to false,
+            )
+        val vieNeuExpected =
+            mapOf(
+                TtsPlaybackStateMachine.State.Playing to false,
+                TtsPlaybackStateMachine.State.Paused to false,
+                TtsPlaybackStateMachine.State.BufferingAutoAdvance to true,
+                TtsPlaybackStateMachine.State.PausedDuringAutoAdvance to false,
+                TtsPlaybackStateMachine.State.Idle to false,
+                TtsPlaybackStateMachine.State.Ended to false,
+            )
+
+        for (state in TtsPlaybackStateMachine.State.entries) {
+            assertEquals(
+                systemExpected.getValue(state),
+                TtsPocketModePolicy.shouldRunSilentPlayer(TtsEngineMode.SYSTEM, state),
+                "SYSTEM mismatch for $state",
+            )
+            assertEquals(
+                vieNeuExpected.getValue(state),
+                TtsPocketModePolicy.shouldRunSilentPlayer(TtsEngineMode.VIENEU_TURBO, state),
+                "VIENEU_TURBO mismatch for $state",
+            )
+        }
+    }
 }

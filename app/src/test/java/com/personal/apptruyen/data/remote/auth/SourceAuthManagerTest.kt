@@ -114,6 +114,25 @@ class SourceAuthManagerTest {
         }
 
     @Test
+    fun `importCookies rejects malformed cookie tokens containing control chars or non-ASCII without network call`() =
+        runTest {
+            val badInputs =
+                listOf(
+                    "express.sid=abc\r\nX-Injected:1",
+                    "token\nnewline",
+                    "token with spaces",
+                    "tökën_non_ascii",
+                )
+            for (input in badInputs) {
+                val result = authManager.importCookies("wikidich", input)
+                assertTrue(result is SessionVerifyResult.InvalidCookie, "Expected InvalidCookie for input")
+            }
+            assertFalse(authManager.isValidHeaderCookieToken("abc\r\n"))
+            assertFalse(authManager.isValidHeaderCookieToken("abc def"))
+            assertTrue(authManager.isValidHeaderCookieToken("s%3Avalid_token-123.abc"))
+        }
+
+    @Test
     fun `logout cleans cookies and updates auth state`() =
         runTest {
             cookieStore.setCookie("https://wikicv.org", "express.sid=ACTIVE_TOKEN")

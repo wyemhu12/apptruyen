@@ -6,6 +6,124 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Gia cố bảo mật Hook, cổng `Invariants` Tier 2 & Kotlin Property-Based Testing (Đợt 1 / P0 — 2026-12-29)
+
+#### Bảo mật Hook & Cổng Quản trị (`.agents/`, `scripts/`)
+
+- **`.agents/scripts/command-policy.js` & `command-policy.test.js`**: Khóa lỗ hổng đường dẫn bọc nháy kép trong `isReadCmdlet()` (xác thực đồng bộ `-Path`/`-LiteralPath`/positional qua `isSafeReadPath()`, bắt buộc `sawPath` cho `Select-String`), chặn exe/flag/task bọc nháy và ký tự BatBadBut (`^`, `%`, `!`, `,`) + khoảng trắng đầu trên `evaluateGradle()`, bổ sung `hasUnsafeWindowsPathQuirks()` + chặn drive-relative trong `isSafeRepoOperand()`, và chặn secret ghép dấu phẩy (`"foo,.env"`, `a,.env.local`, `google-services.json`, `id_*`).
+- **`.agents/scripts/hooks/post-tool-use.js` & `hooks.test.js`**: Thay regex `.*` và `split(";")` trong `isVerificationCommand()` bằng bộ tách `;` nhận biết dấu nháy kép/đơn, kiểm tra token nghiêm ngặt qua `command-policy.js`, từ chối toán tử shell (`|`, `<`, `>`, `` ` ``, `&`, `$(`, `@(`), và bắt buộc có ít nhất một task kiểm định đầy đủ (`compileDebugKotlin`, `testDebugUnitTest`, `assembleDebug`, `lint`, `lintDebug`).
+- **`scripts/verify-plan.mjs`, `planner/agent.md`, `reviewer/agent.md`, `verify-scripts.test.js`**: Bổ sung `checkTestContractInvariants()` (an toàn CRLF, nhận biết code fence, chống false-pass từ tiêu đề, trả `WARN [MISSING_INVARIANTS]` không chặn exit code `0` cho plan Tier 2 đang mở; `INFO` cho plan non-Tier-2/`Completed`/`Superseded`) và cập nhật rubric của `@planner`/`@reviewer`.
+
+#### Sửa lỗi biên bảo mật & Kiểm thử Property-Based (`kotest-property:6.3.0`)
+
+- **`BaseScraper.kt`, `SsTruyenScraper.kt`, `WikidichScraper.kt`, `StoryRepository.kt`**: Bổ sung `BaseScraper.isLocalhostHttpUrl()` dùng OkHttp `toHttpUrlOrNull()` để thống nhất cả 4 điểm nâng cấp HTTPS (ngăn giả mạo tiền tố `http://localhost.evil.com`, chuẩn hóa `HTTP://` không phân biệt hoa/thường); mở `internal fun fixUrl()` cho kiểm thử trực tiếp; nâng cấp `BaseScraper.cleanHtml()` sang vòng lặp điểm bất động `MAX_CLEAN_HTML_PASSES = 16` kèm dự phòng loại bỏ `<`/`>` và `RegexOption.IGNORE_CASE`.
+- **`WebViewContentLoader.kt`**: Bổ sung `VALID_HOST_LABEL_REGEX` (RFC-1123, cho phép tối đa 1 dấu chấm cuối) trong `isAllowedDomain()` và chặn `uri.rawUserInfo != null` trong `isAllowedUrl()`.
+- **7 bộ kiểm thử `*PropertyTest.kt` (`app/build.gradle.kts`)**: Thêm phụ thuộc test `io.kotest:kotest-property:6.3.0` chạy trực tiếp trên JUnit 5 với seed cố định (`20261229L`, `75..100` vòng lặp) phủ `ScraperSecurityPropertyTest`, `NavigationUtilsPropertyTest`, `TextReplacementHelperPropertyTest`, `BackupMergePropertyTest`, `TtsAuthorNoteSkipHelperPropertyTest`, `VieNeuTextChunkerPropertyTest`, và `TtsPlaybackStateMachinePropertyTest`.
+
+#### Kiểm thử, Bộ nhớ & Cổng kiểm tra
+
+- Ghi nhận bài học vào `docs/memory/episodes/governance-build-ci.md` (giữ `docs/memory/INDEX.md` nguyên vẹn `1,139 <= 8,192` bytes).
+- **Kết quả cổng kiểm tra**: `ktlintCheck` xanh, `:app:lint` **0 lỗi** (50 cảnh báo, giữ nguyên baseline), `testDebugUnitTest` **519/519 pass** (58 suites, +18 test mới, 0 fail/skip), `assembleDebug` thành công, `node --test` **24/24 pass**, `DOCS_VERIFIED OK`.
+
+### Refactor & Phân tách mô-đun UI/ViewModel (Phase 5 — 2026-12-28)
+
+#### Tách mô-đun ViewModel (`<= 450` dòng/tệp)
+
+- **`ReaderViewModel.kt` (`1.767 → 367` dòng)**: Tách thành `ReaderIntent.kt` (`160`), `ReaderSessionTracker.kt` (`136`), `ReaderTtsController.kt` (`414`, gỡ helper thừa `pauseIfPlaying()`), `ReaderSettingsDelegate.kt` (`430`) và `ReaderChapterLoader.kt` (`440`); bổ sung khai báo kiểu tường minh cho các delegate; giữ nguyên `@Inject` constructor, nested state/enums, `contentCache` (reflection tương thích test), `workDispatcher`, `timeProvider`, API công khai và nhánh gọi 3/4 tham số của `updateContentPreservingState`.
+- **`SearchViewModel.kt` (`678 → 346` dòng)**: Tách `SearchFilterProcessor.kt` (`92`, chứa `ChapterCountFilter` + lọc/khử trùng) và `SearchQueryExecutor.kt` (`318`); gộp logic lặp lại vào `reapplyAfterFilterToggle()`.
+- **`StoryDetailViewModel.kt` (`600 → 402` dòng)**: Tách `StoryDetailChapterHelper.kt` (`60`), `StoryDetailDownloadDelegate.kt` (`180`) và `StoryDetailReplacementDelegate.kt` (`78`).
+
+#### Tách mô-đun Screen & Component (`<= 600` dòng/tệp)
+
+- **`StoryDetailScreen.kt` (`1.161 → 466` dòng)**: Tách `StoryDetailSections.kt` (`526`) và `StoryDetailDialogs.kt` (`270`).
+- **`SettingsScreen.kt` (`1.121 → 260` dòng)**: Tách `SettingsCommonComponents.kt` (`301`), `SettingsReadingSections.kt` (`448`) và `SettingsDataSections.kt` (`349`).
+- **`SearchScreen.kt` (`1.101 → 380` dòng)**: Tách `SearchFilterBottomSheet.kt` (`310`) và `SearchHeaderAndHistory.kt` (`540`).
+- **`ReaderScreen.kt` (`956 → 497` dòng)**: Tách `ReaderContentArea.kt` (`332`) và `ReaderOverlays.kt` (`230`); giữ nguyên các `DisposableEffect` độ sáng/thanh hệ thống/vòng đời, khôi phục cuộn, auto-scroll VSYNC, `NestedScrollConnection` và `BackHandler` ở gốc `ReaderScreen`.
+- **`TextReplacementDictionaryDialog.kt` (`832 → 523` dòng)**: Tách `TextReplacementSummarySection.kt` (`221`) và `TextReplacementEditDialog.kt` (`182`).
+- **`TtsSettingsSection.kt` (`771 → 270` dòng)**: Tách `SystemTtsSettingsBlock.kt` (`230`) và `VieNeuTtsSettingsBlock.kt` (`324`).
+- **`HomeScreen.kt` (`696 → 465` dòng)**: Tách `HomeReadingStatsTab.kt` (`288`).
+- **`ReaderSettingsPanel.kt` (`661 → 453` dòng)**: Tách `ReaderDisplaySettingsSection.kt` (`281`).
+
+#### Kiểm thử & Cổng kiểm tra
+
+- Bổ sung `SearchFilterProcessorTest.kt` và `StoryDetailChapterHelperTest.kt` (`+6` unit tests) cho các helper thuần mới tách; giữ nguyên `100%` assertion của 495 test hiện hữu.
+- Toàn bộ `70/70` tệp `.kt` trong `app/src/main/java/com/personal/apptruyen/ui/` đạt chuẩn ngân sách (`OVER_BUDGET=0`).
+- **Kết quả cổng kiểm tra**: `ktlintCheck` xanh, `:app:lint` **0 lỗi** (50 cảnh báo, không phát sinh cảnh báo mới), `testDebugUnitTest` **501/501 pass** (51 suites, 0 fail/skip), `assembleDebug` thành công.
+
+### Gia cố Backend & Đánh bóng UX/UI Màn hình chính (Phase 3+4 — 2026-12-26)
+
+#### Gia cố Backend (Phase 3 — Tier 2)
+
+- **Off-Main I/O & An toàn luồng VieNeu (`VieNeuModelManager.kt`, `VieNeuTtsBackend.kt`, `SettingsViewModel.kt`)**: Bổ sung `suspend fun refreshStatusAsync()` và tiêm `ioDispatcher: CoroutineDispatcher = Dispatchers.IO` cho toàn bộ điểm vào (`init`, `refreshStatusAsync()`, `startDownload()`, `deleteModels()`); khóa `explicitOperationStarted` + hủy `initScanJob` để ngăn `init` ghi đè trạng thái `Error` thành `NotDownloaded`; `VieNeuTtsBackend.initialize()` chạy bất đồng bộ kèm kiểm tra `this.callbacks !== callbacks` và `speak()` đợi `initJob?.join()` + nạp giọng off-main; `SettingsViewModel.init` chuyển sang `refreshStatusAsync()`.
+- **An toàn hủy/dọn dẹp `TtsService` & `VieNeuOnnxSynthesizer` (`TtsService.kt`, `VieNeuOnnxSynthesizer.kt`)**: Đổi `onStartCommand()` sang `START_NOT_STICKY` (`stopSelf` khi `intent == null` và rỗng); `onDestroy()` xóa callback `mainHandler`/`mediaButtonHandler` 2 lượt và gọi `stateMachine.onStopRequested()` trước khi hủy `serviceScope`; tách `loadGeneration` (vòng đời dịch vụ) khỏi `streamEpoch` (làm mới/xả phiên), gán dần `sessPre`/`sessDec`/`sessAc`/`sessCodecStep`/`mossCodec` để dọn sạch session khi hủy giữa chừng và thêm `ensureActive()`.
+- **An toàn `DownloadService` (`DownloadService.kt`)**: Đồng bộ `wakeLock` bằng `wakeLockLock` + `@Volatile activeDownloadToken`; chuẩn hóa `completionNotificationId(storyId)` (`10_000..1_009_999`, tránh đụng `3001`/`1001` và an toàn với `Int.MIN_VALUE`); tách seam `cancelDownloadInternal(context, intent)` bọc `try/catch` chống crash API 31+ `BackgroundServiceStartNotAllowedException`.
+- **Fail-fast Wikidich & Chống khuếch đại retry (`StorySource.kt`, `BaseScraper.kt`, `WikidichScraper.kt`, `DownloadRepository.kt`)**: Thêm `handlesInternalRetries` (mặc định `false`, `BaseScraper` override `true`) và `nonRetryableHttpCodes` (`WikidichScraper` đặt `403`, `429`, `503`) để fail-fast sau 1 request; `DownloadRepository` thêm `isRetryableDownloadError`, giới hạn 1 lượt thử khi `source.handlesInternalRetries == true` và không đẩy lỗi vĩnh viễn vào `retryPass`.
+- **Bảo mật Cookie, WebView & Sao lưu (`SourceAuthManager.kt`, `WebViewContentLoader.kt`, `SsTruyenScraper.kt`, `BackupRepository.kt`)**: Kiểm tra ký tự hợp lệ RFC 7230 (`isValidHeaderCookieToken`, không log cookie) trước khi gọi `.header("Cookie", ...)`; bổ sung `isAllowedUrl()` bắt buộc `https://` + domain hợp lệ, tắt `allowFileAccess`/`allowContentAccess`; thêm `upgradeLegacyHttpUrl()` cho `SsTruyenScraper` (giữ nguyên `localhost`/`127.0.0.1`); `BackupRepository` hỗ trợ Chương 0 (`chapterNum >= 0`), lọc bản ghi mồ côi (`validStoryIds`) chống lỗi FK và gộp không trùng quy tắc `storyCustomReplacements` (`mergeStoryReplacements`).
+
+#### Đánh bóng UX/UI Màn hình chính (Phase 4)
+
+- **Explore & Search (`ExploreViewModel/Screen`, `SearchViewModel/Screen`)**: Bổ sung `loadMoreError`/`refreshError` và `retryLoadMore()` (chặn vòng lặp tải vô tận), Snackbar lỗi làm mới, CTA đăng nhập Wikidich khi lỗi trang 1, chân trang lỗi phân trang có nút `"Thử lại"`, phân biệt `"Hiển thị X truyện"` vs `"Tìm thấy X truyện"`, căn giữa văn bản lỗi và nâng vùng chạm nút lên `48.dp`.
+- **StoryDetail (`StoryDetailViewModel/Screen`)**: Bổ sung `isLoadingMoreChapters` và `snackbarMessage` (thông báo khi đã tải đủ hoặc `startDownload()` trả `false` thay vì xóa màn hình); tối ưu cuộn bằng `derivedStateOf` + `shouldTriggerLoadMore`, hiện tiêu đề & nền `TopAppBar` khi cuộn qua `HeroSection`, ưu tiên nút `"Tiếp tục đọc"` thành `Button` chính, khóa nút khi đang chuẩn bị tải, thêm trạng thái rỗng tìm kiếm chương và vùng chạm `48.dp`.
+- **Downloads, Home & ReadingStats (`DownloadsViewModel/Screen`, `HomeViewModel/Screen`, `ReadingStatsViewModel/Screen`)**: Bổ sung `DownloadSortOption` (`Gần đây`, `A → Z`, `Dung lượng`, `Số chương`), `isLoading` shimmer, key kép `"${sourceId}:${id}"`, `SubcomposeAsyncImage` kèm tác giả & huy hiệu nguồn tương phản cao, hộp thoại xóa không cắt chữ, `Locale.US`; `HomeScreen` nạp sớm `rawRecentlyRead`, thêm Snackbar lỗi làm mới, chip cuộn ngang và `"Hoàn tác"` (Undo) khi xóa khỏi đang đọc; `ReadingStatsScreen` thêm trạng thái lỗi/rỗng, sửa tràn `WeeklyBarChart` và thống nhất định dạng `"Xh Yp"`.
+- **Component chung & Nhật ký lỗi (`ShimmerEffect.kt`, `StoryCardPremium.kt`, `SettingsScreen.kt`)**: Đưa `modifier` lên đầu `ShimmerStoryGrid` (hết cảnh báo `ModifierParameter`) và tính cột thích ứng qua `BoxWithConstraints`; bật lại `ripple()` cắt bo góc, đổi `"ch"` → `"chương"` và tăng tương phản huy hiệu nguồn trong `StoryCardPremium`; thêm nút `"Xem thêm"`/`"Thu gọn"` và Snackbar `"Đã sao chép nhật ký lỗi"` trên `SettingsScreen`.
+
+#### Kiểm thử & Chất lượng
+
+- Mở rộng 17 bộ unit test theo hợp đồng Phase 3+4 và đồng bộ stub `StoryRepositoryTest.kt` (`handlesInternalRetries = false`) + test retry `502` trong `WikidichScraperTest.kt`.
+- **Kết quả cổng kiểm tra**: `ktlintCheck` xanh, `:app:lint` 0 lỗi (50 cảnh báo, giảm từ 53 sau khi xử lý `DefaultLocale` ×2 và `ModifierParameter` ×1), `testDebugUnitTest` **495/495 pass** (49 suites, 0 fail/skip), `assembleDebug` thành công.
+
+### Hoàn thiện UX/UI, Độ tương phản, Edge-to-Edge, Reader MVI, Cài đặt & Đăng nhập Nguồn (Phase 1+2 — 2026-12-26)
+
+#### Thêm mới
+
+- **Hộp thoại kiểm tra giọng TTS tiếng Việt offline (`OfflineTtsVoiceDialog.kt`, `ReaderViewModel.kt`, `ReaderScreen.kt`)**: Hoàn thiện hạng mục MVP cuối cùng — khi TTS hệ thống khởi tạo mà chưa cài giọng tiếng Việt offline, mở hộp thoại hướng dẫn mở cài đặt TTS thiết bị (`com.android.settings.TTS_SETTINGS`) hoặc chuyển ngay sang VieNeu AI (Offline) nếu mô hình và `libsea_g2p_rs.so` đã sẵn sàng.
+- **Nạp trước danh sách giọng TTS trong Reader (`ReaderViewModel.kt`, `ReaderScreen.kt`)**: Tiêm `ISystemTtsInspector` và `IVieNeuModelManager` vào `ReaderViewModel` để `catalogVoiceOptions` luôn có sẵn trước khi bấm Phát lần đầu.
+- **Cài đặt đọc toàn cục (`SettingsModels.kt`, `SettingsViewModel.kt`, `SettingsScreen.kt`)**: Bổ sung **Phông chữ mặc định** (`FlowRow`), **Khoảng cách dòng** (`1.2x–2.2x`), **Tự động format văn bản**, và **Tốc độ tự cuộn mặc định** (`1x–10x`) vào màn Cài đặt.
+- **Unit test mới**: Bổ sung `SourceLoginViewModelTest.kt` và mở rộng `ReaderViewModelTest.kt`, `SettingsViewModelTest.kt`, `SearchViewModelTest.kt`.
+
+#### Sửa đổi & Fix bug
+
+- **Edge-to-edge, Cutout & Tương phản màu WCAG AA (`Color.kt`, `Theme.kt`, `ReaderThemeColors.kt`, `MainActivity.kt`, `SplashScreen.kt`, `ReaderScreen.kt`, `TtsControlBar.kt`, `ReaderSettingsPanel.kt`, `StoryDetailScreen.kt`)**:
+  - Thêm token màu đạt chuẩn tương phản WCAG AA (`PrimaryLightAccessible #8B5000`, `ErrorDark #FFB4AB`, `OnErrorDark`, `OnSurfaceVariant*`, `OutlineVariant*`, `SurfaceContainerHigh*`, `GradientAbout*`), `ReaderThemeColors.errorColor`, `findActivity()` an toàn thay cho ép kiểu `(view.context as Activity)`, và đổi `MainActivity.kt` sang `collectAsStateWithLifecycle()`.
+  - Đồng bộ màu icon thanh trạng thái/điều hướng theo `ReaderTheme` (khôi phục khi thoát) và trên `SplashScreen` (rút ngắn animation hoàn tất trước khi chuyển màn hình + thêm `navigationBarsPadding()`).
+  - Thêm `navigationBarsPadding()`/`statusBarsPadding()`/`imePadding()` cho `TtsControlBar`, `ReaderSettingsPanel`, badge `"Tự cuộn ×N"`, pill `"Chế độ Copy • Tắt"`, 2 `Snackbar` đỉnh `ReaderScreen`, FAB & `ChapterJumpSheet` trên `StoryDetailScreen`.
+- **Điều hướng thích ứng & Tìm kiếm (`AppNavigation.kt`, `SearchViewModel.kt`, `SearchScreen.kt`, `StoryDetailScreen.kt`)**:
+  - Hợp nhất `NavHost` về một vị trí gọi duy nhất cho cả màn hình gọn và màn hình gập/tablet (không hủy/dựng lại cây điều hướng khi chuyển giữa tab chính và màn hình con; sửa điều kiện `windowSizeClass != null`).
+  - Nối `TextField.onValueChange` tới `viewModel.onQueryChange(it.text)`, bổ sung `submittedQuery` để gợi ý tìm kiếm (autocomplete) hoạt động cả ở lần tìm thứ hai, đồng bộ `hasKeyword` cho `FilterBottomSheet`.
+  - Đổi key danh sách chương `StoryDetailScreen` thành `"${ch.chapterNumber}_${ch.url}_$index"` chống crash trùng `chapterNumber` và ẩn FAB nhảy chương khi danh sách rỗng.
+- **Reader MVI, Chống xung đột & Chương cuối (`ReaderViewModel.kt`, `ReaderScreen.kt`, `ChapterNavigation.kt`, `TtsControlBar.kt`, `ReaderSettingsPanel.kt`)**:
+  - Khép kín MVI `ReaderIntent` cho toàn bộ 7 hành động TTS (`TtsPlay`, `TtsPause`, `TtsStop`, `TtsCycleSpeed`, `TtsSetSpeed`, `TtsSetPitch`, `TtsSeekAndPlay`).
+  - Chặn lỗi 404 giả ở chương cuối (`nextChapter`, `loadNextChapterOnScroll`, `autoNextChapter`, `nestedScrollConnection`, disable icon trên `TtsControlBar`); reset lượt vuốt đơn lẻ sau 3 giây; dùng `currentChapterUrl` khi suy diễn URL dự phòng.
+  - Tự tắt `copyMode`/`autoScrollEnabled` khi phát TTS, tạm dừng TTS khi bật tự cuộn, dừng tự cuộn khi TTS đang phát hoặc mở hộp thoại Pokémon; thêm nút `"Chương trước"`/`"Chương tiếp theo"`, nút reset độ sáng `"Mặc định"`, `FlowRow` cho chip phông chữ/giao diện, định dạng `Locale.US`, và ghi log `Timber.w` thay cho silent catch.
+- **Settings & Đăng nhập Nguồn (`SettingsScreen.kt`, `TtsSettingsSection.kt`, `SourceLoginViewModel.kt`, `SourceLoginScreen.kt`)**:
+  - Khắc phục 3 cảnh báo deprecated trong `SettingsScreen.kt` (`hiltViewModel` package mới, `Icons.AutoMirrored.Filled.MenuBook`, `BorderStroke`), dùng `rememberSaveable` cho hộp thoại xác nhận khôi phục, tách trạng thái xem trước tab VieNeu khỏi `DataStore` khi mô hình chưa sẵn sàng, và bỏ fallback giọng cũ khi bộ máy mới không có giọng Việt offline.
+  - Tách `pasteErrorMessage` khỏi `errorMessage` trong `SourceLoginViewModel` để `Snackbar` không xóa lỗi inline trong `PasteCookieDialog`; sửa nhận diện đăng nhập sớm trên `/auth/dth`, thêm `BackHandler`, thanh tiến trình `WebChromeClient`, giao diện lỗi tiếng Việt (`onReceivedError`), nút Làm mới, hộp thoại xác nhận đăng xuất, và thoát trạng thái xoay vô hạn khi `config == null`.
+
+## [3.2.2] - 2026-12-13 (versionCode 62)
+
+### Thêm mới
+
+- **Thẻ kiểm tra & mở nhanh cài đặt Pin Không hạn chế (`VieNeuBatteryOptimizationCard.kt`, `TtsSettingsSection.kt`) (2026-12-13)**:
+  - Bổ sung thẻ trạng thái `PowerManager.isIgnoringBatteryOptimizations` tự làm mới theo `Lifecycle.Event.ON_RESUME` và nút mở nhanh `Settings.ACTION_APPLICATION_DETAILS_SETTINGS` hướng dẫn người dùng Samsung đặt Pin `"Không hạn chế"` / `"Ứng dụng không bao giờ ngủ"` (100% tiếng Việt, không thêm quyền Manifest).
+
+### Fix bug
+
+- **Khắc phục triệt để lỗi nổ lộp bộp, vỡ giọng và khựng VieNeu-TTS v3 Turbo sau 30–60 giây tắt màn hình (`VieNeuPerformanceHint.kt`, `SonicPcmTimeStretcher.kt`, `AudioTrackStreamPlayer.kt`, `VieNeuOnnxSynthesizer.kt`, `VieNeuTtsBackend.kt`, `TtsModule.kt`, `TtsPocketModePolicy.kt`, `TtsService.kt`) (2026-12-13)**:
+  - Cô lập luồng ghi âm thanh `VieNeuAudioWriter` (`Process.THREAD_PRIORITY_URGENT_AUDIO`, refcount `activeWriterJobs`) và luồng suy luận `VieNeuSynthWorker` (`Process.THREAD_PRIORITY_AUDIO`, refcount `activeSynthTasks`) đóng an toàn không xung đột; tích hợp ADPF `PerformanceHintManager` (`OrtWorkerTidDiscovery` dò worker TID hot-loop kèm fallback `[synthTid]`, chỉ đo thời gian CPU thuần ngoài pacing `delay()`).
+  - Bật ORT spin có giới hạn thời gian (`"session.intra_op.allow_spinning" = "1"`, `"session.intra_op.spin_duration_us" = "500"`, `"session.inter_op.allow_spinning" = "0"`), triệt tiêu bão ngủ/đánh thức `futex` khi tắt màn hình.
+  - Mở rộng vòng đệm phần cứng `AudioTrack` lên `3.0s` (`144,000` frame / `288 KB`, `CHANNEL_CAPACITY = 64`), tăng đệm tắt màn hình (`preRoll` `650/850 ms`, `MAX_BUFFERED_LEAD_SECONDS` `4.5f` bật màn / `7.0f` tắt màn), bổ sung phục hồi underrun (tạm `pause()` không gọi `flush()` + `recoveryPreRollFramesForSpeed` + raised-cosine fade `4 ms` & bypass decay ramp chống nổ DC), và tắt `silentPlayer` `44.1 kHz` khi VieNeu đang đọc (`TtsPocketModePolicy.shouldRunSilentPlayer`).
+  - Bổ sung `VieNeuPerformanceHintTest.kt` và mở rộng `AudioTrackStreamPlayerTest.kt`, `VieNeuOnnxSynthesizerFlushTest.kt`, `VieNeuTtsBackendTest.kt`, `TtsPocketModePolicyTest.kt` (`TC-01`–`TC-12`, 466/466 unit tests xanh).
+
+## [3.2.1] - 2026-12-09 (versionCode 61)
+
+### Fix bug
+
+- **Khắc phục triệt để lỗi khựng và bể tiếng VieNeu-TTS v3 Turbo ở tốc độ `1.4x` (và dải `0.5x–2.0x`) (`SonicPcmTimeStretcher.kt`, `AudioTrackStreamPlayer.kt`, `VieNeuTtsBackend.kt`, `VieNeuOnnxSynthesizer.kt`, `VieNeuSampler.kt`, `MossStreamingCodec.kt`) (2026-12-09)**:
+  - **Hết bể/rè tiếng trên Samsung One UI & Android AudioFlinger**: Bỏ `AudioTrack.setPlaybackParams` trên `ENCODING_PCM_FLOAT`, chuyển sang `SonicPcmTimeStretcher` (bọc `androidx.media3.common.audio.SonicAudioProcessor` có sẵn trong `media3-session:1.11.1`) chạy nội bộ kết hợp bộ nén mềm `C^1` soft-knee (`-1 dBFS` / `0.891f`, trần `0.96f`, lọc `NaN`/`Inf`), luôn xuất `ENCODING_PCM_16BIT` gốc `1.0x` ra `AudioTrack` (bypass zero-copy khi `1.0x/1.0x`, chống lỗi treo EOS Media3 `#3623` khi `pitch < 1.0f`).
+  - **Hết khựng đầu câu & giữa câu ở `1.4x`**: Tăng vòng đệm `AudioTrack` lên `2.0s` thời gian thực (`96,000` frame / `192 KB`), đệm pre-roll theo tốc độ (`320 ms` / `450 ms`) trong hàng đợi Kotlin nội bộ `preRollQueue` (không bao giờ ghi vào `AudioTrack` đang `STATE_FLUSHED`), cô lập từng câu đọc trong `UtteranceSession` (khóa lá không lồng nhau `trackStateLock`/`accountingLock`, loại bỏ rò rỉ `playbackHeadPosition` cũ giữa các đoạn), nâng `MAX_BUFFERED_LEAD_SECONDS` lên `3.5f`, và truyền `playbackSpeed` + `bufferedLeadSecondsProvider` thực tế vào `computeTargetFlushFrames` (lead-in `4/6`, trần streaming `10` frame thay vì gom `25` frame).
+  - **Giảm mạnh tải CPU & áp lực GC**: Thay ~90 lần `ByteBuffer.allocateDirect()`/frame bằng `ReusableKvSlot` ping-pong & tái dùng `codesBuf`/`lengthsBuf` trong `MossStreamingCodec`, giới hạn luồng `sessAc` 1-layer riêng ở `<= 2` luồng, tối ưu `VieNeuSampler.matVecTranspose` 4 biến cộng dồn + `SamplerScratch`/`sampleWithCounts`/`embedRowInto`, và thêm log debug đo RTF & `AudioTrack.getUnderrunCount()`.
+  - Bổ sung `VieNeuOnnxSynthesizerFlushTest.kt` và mở rộng `AudioTrackStreamPlayerTest.kt`, `VieNeuSamplerTest.kt`, `VieNeuTtsBackendTest.kt` bao phủ đầy đủ `TC-01`–`TC-10` (456/456 unit tests xanh).
+
 ## [3.2.0] - 2026-12-09 (versionCode 60)
 
 ### Thêm mới

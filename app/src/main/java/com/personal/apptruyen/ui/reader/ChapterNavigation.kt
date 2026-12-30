@@ -21,6 +21,7 @@ internal fun NextChapterSection(
     readerTheme: ReaderViewModel.ReaderTheme,
     textColor: Color,
     swipeCount: Int = 0,
+    onNextChapter: (() -> Unit)? = null,
 ) {
     val themeColors = rememberReaderThemeColors(readerTheme)
     val accentColor = themeColors.accentColor
@@ -75,6 +76,17 @@ internal fun NextChapterSection(
                     color = textColor.copy(alpha = 0.5f),
                     fontWeight = FontWeight.Medium,
                 )
+                if (onNextChapter != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onNextChapter,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor),
+                    ) {
+                        Text("Chương tiếp theo")
+                    }
+                }
             }
             else -> {
                 Surface(
@@ -115,6 +127,7 @@ internal fun PrevChapterSection(
     readerTheme: ReaderViewModel.ReaderTheme,
     textColor: Color,
     swipeCount: Int = 0,
+    onPrevChapter: (() -> Unit)? = null,
 ) {
     if (!hasPrevChapter && !isLoadingPrevChapter) return
 
@@ -162,6 +175,17 @@ internal fun PrevChapterSection(
                     color = textColor.copy(alpha = 0.5f),
                     fontWeight = FontWeight.Medium,
                 )
+                if (onPrevChapter != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = onPrevChapter,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor),
+                    ) {
+                        Text("Chương trước")
+                    }
+                }
             }
         }
 

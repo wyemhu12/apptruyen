@@ -248,4 +248,57 @@ class ExploreViewModelTest {
             assertEquals(listOf(sstGenre), viewModel.state.value.genres)
             coVerify(exactly = 1) { repository.getCompletedStories(1, true) }
         }
+
+    @Test
+    fun `loadMore failure populates loadMoreError without wiping stories and retryLoadMore recovers`() =
+        runTest {
+            val page2 = sampleStory.copy(id = "explore.2", title = "Truyện Trang 2")
+            coEvery { repository.getCompletedStories(1, true) } returns listOf(sampleStory)
+            var failPage2 = true
+            coEvery { repository.getCompletedStories(2, true) } coAnswers {
+                if (failPage2) throw RuntimeException("Timeout") else listOf(page2)
+            }
+
+            viewModel = ExploreViewModel(repository, authRepository)
+            advanceUntilIdle()
+            viewModel.loadMore()
+            advanceUntilIdle()
+
+            assertNull(viewModel.state.value.error)
+            assertNotNull(viewModel.state.value.loadMoreError)
+            assertFalse(viewModel.state.value.canLoadMore)
+            assertEquals(1, viewModel.state.value.stories.size)
+
+            failPage2 = false
+            viewModel.retryLoadMore()
+            advanceUntilIdle()
+
+            assertNull(viewModel.state.value.loadMoreError)
+            assertEquals(2, viewModel.state.value.stories.size)
+            assertEquals(2, viewModel.state.value.currentPage)
+
+            // retryLoadMore is a no-op when loadMoreError is null
+            viewModel.retryLoadMore()
+            advanceUntilIdle()
+            coVerify(exactly = 2) { repository.getCompletedStories(2, true) }
+        }
+
+    @Test
+    fun `pullToRefresh failure on non-empty list populates refreshError instead of error`() =
+        runTest {
+            coEvery { repository.getCompletedStories(1, true) } returns listOf(sampleStory)
+            viewModel = ExploreViewModel(repository, authRepository)
+            advanceUntilIdle()
+
+            coEvery { repository.getCompletedStories(1, true) } throws RuntimeException("Offline")
+            viewModel.pullToRefresh()
+            advanceUntilIdle()
+
+            assertNull(viewModel.state.value.error)
+            assertNotNull(viewModel.state.value.refreshError)
+            assertFalse(viewModel.state.value.isRefreshing)
+
+            viewModel.clearRefreshError()
+            assertNull(viewModel.state.value.refreshError)
+        }
 }

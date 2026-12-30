@@ -150,7 +150,7 @@ test("TC-03/TC-04/TC-05: enforces Plan Scope Guard, Test Integrity signals, sens
     );
     assert.equal(undeclared.decision, "ask");
 
-    // Test file weakening triggers diagnostic signals
+    // Test file weakening triggers diagnostic signals (force_ask even if approved)
     const testWeakened = evaluateToolEvent(
       {
         toolCall: {
@@ -164,7 +164,7 @@ test("TC-03/TC-04/TC-05: enforces Plan Scope Guard, Test Integrity signals, sens
       },
       repo,
     );
-    assert.equal(testWeakened.decision, "ask");
+    assert.equal(testWeakened.decision, "force_ask");
     assert.match(testWeakened.reason, /fewer assertion/);
     assert.match(testWeakened.reason, /@Disabled/);
 
@@ -180,6 +180,82 @@ test("TC-03/TC-04/TC-05: enforces Plan Scope Guard, Test Integrity signals, sens
         .decision,
       "ask",
     );
+
+    // V3.1 Ask-Once: declared guarded file (non-secret) allows after approval, undeclared stays force_ask
+    const guardedPlan = `# Plan: Guarded Update
+
+- **Status**: Approved
+
+## Technical Plan
+
+- \`[MODIFY]\` \`app/src/main/java/com/personal/apptruyen/data/local/AppDatabase.kt\`
+- \`[MODIFY]\` \`app/src/test/java/com/personal/apptruyen/SampleTest.kt\`
+- \`[MODIFY]\` \`docs/AGENTS.md\`
+
+## Audit History
+
+### Audit Run 1
+CRITIC_VERDICT: AGREE
+
+[PLAN_APPROVED]
+`;
+    const guardedRepo = makeRepoWithPlan(guardedPlan);
+    try {
+      assert.equal(
+        evaluateToolEvent(
+          {
+            toolCall: {
+              name: "write_file",
+              args: { Path: "app/src/main/java/com/personal/apptruyen/data/local/AppDatabase.kt", Content: "// ok" },
+            },
+          },
+          guardedRepo,
+        ).decision,
+        "allow",
+      );
+      assert.equal(
+        evaluateToolEvent(
+          {
+            toolCall: {
+              name: "write_file",
+              args: { Path: "docs/AGENTS.md", Content: "# ok" },
+            },
+          },
+          guardedRepo,
+        ).decision,
+        "allow",
+      );
+      assert.equal(
+        evaluateToolEvent(
+          {
+            toolCall: {
+              name: "write_file",
+              args: { Path: "app/src/main/AndroidManifest.xml", Content: "<manifest/>" },
+            },
+          },
+          guardedRepo,
+        ).decision,
+        "force_ask",
+      );
+      assert.equal(
+        evaluateToolEvent(
+          {
+            toolCall: {
+              name: "edit_file",
+              args: {
+                Path: "app/src/test/java/com/personal/apptruyen/SampleTest.kt",
+                Target: "assertEquals(1, 1)",
+                Replacement: "assertEquals(1, 1)\nassertEquals(3, 3)",
+              },
+            },
+          },
+          guardedRepo,
+        ).decision,
+        "allow",
+      );
+    } finally {
+      fs.rmSync(guardedRepo, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

@@ -25,7 +25,7 @@
 
 ## Quy trình thêm tính năng mới
 
-0. Lập kế hoạch: `@planner` soạn plan 10 mục H2 trong `docs/plans/`, chạy `node scripts/verify-plan.mjs <plan>`, `@reviewer` thẩm định (`Critic Floor >= 3`, kèm Independent Critic Pass khi `CRITIC_REQUIRED yes`) đến khi có `[PLAN_APPROVED]` (xem `.agents/rules/05-plan-review.md`). Code Freeze Guard khóa `app/` cho đến lúc đó (chỉ mở ngoại lệ Fast-Track `<= 40` dòng thuần UI/strings).
+0. Lập kế hoạch: `@planner` soạn plan trong `docs/plans/active/`, chạy `node scripts/verify-plan.mjs docs/plans/active/<plan>.md`, `@reviewer` thẩm định (`Critic Floor >= 3`, kèm Independent Critic Pass khi `CRITIC_REQUIRED yes`) đến khi có `[PLAN_APPROVED]` (xem `.agents/rules/01-workflow.md`). V3.1 Ask-Once Guard mở khóa toàn bộ file đã khai báo (kể cả guarded) sau 1 lần duyệt plan.
 1. Cập nhật `docs/progress.md` — thêm task vào "Chưa làm"
 2. Tạo/sửa data models nếu cần
 3. Cập nhật Room entities + DAOs + migration nếu thay đổi schema
@@ -36,7 +36,7 @@
 8. Cập nhật `docs/changelog.md`
 9. Đánh dấu task là "Hoàn thành" trong `docs/progress.md`, đổi dòng header trạng thái plan sang `- **Status**: Completed` (1 chunk) để tái đóng băng repo
 
-Chi tiết coding standards đầy đủ: `.agents/rules/01-coding.md`, quality gates: `.agents/rules/02-quality.md`.
+Chi tiết rules: `.agents/rules/00-core.md`, `.agents/rules/01-workflow.md`, `.agents/rules/02-scraping.md`, và các subtree `AGENTS.md`.
 
 ## Quy tắc đặt tên
 
@@ -57,6 +57,6 @@ Chi tiết coding standards đầy đủ: `.agents/rules/01-coding.md`, quality 
 - Các lệnh kiểm chứng (PowerShell 5.1, nối lệnh bằng `;`):
   ```powershell
   .\gradlew.bat ktlintCheck; .\gradlew.bat :app:lint; .\gradlew.bat testDebugUnitTest; .\gradlew.bat assembleDebug
-  node --test .agents/scripts/*.test.js; node scripts/verify-docs.mjs
+  node --test .agents/scripts/*.test.js .agents/scripts/hooks/*.test.js; node scripts/verify-docs.mjs; node scripts/sync-plans-index.mjs --check
   ```
-- Bug fix: thực hiện quy trình `/debug` và `/post-fix` theo `.agents/skills/apptruyen-debug/SKILL.md`, ghi bài học vào `docs/lessons-learned.md`
+- Bug fix: thực hiện quy trình `/debug` và `/post-fix` theo `.agents/skills/apptruyen-debug/SKILL.md`, ghi bài học vào `docs/memory/episodes/<domain>.md`.

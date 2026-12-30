@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.SubcomposeAsyncImage
@@ -77,9 +78,10 @@ fun StoryCardPremium(
             modifier =
                 Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(
                         interactionSource = interactionSource,
-                        indication = null,
+                        indication = ripple(),
                         onClick = onClick,
                     ).padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -340,9 +342,10 @@ fun StoryCardGrid(
         Column(
             modifier =
                 Modifier
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(
                         interactionSource = interactionSource,
-                        indication = null,
+                        indication = ripple(),
                         onClick = onClick,
                     ),
         ) {
@@ -432,15 +435,16 @@ fun StoryCardGrid(
                                 .padding(8.dp),
                         shape = RoundedCornerShape(6.dp),
                         color =
-                            if (story.sourceId == "tangthuvien") {
-                                Color(0xFF2196F3).copy(alpha = 0.85f)
+                            if (story.sourceId == "sstruyen") {
+                                Color(0xFF1565C0).copy(alpha = 0.92f)
                             } else {
-                                Color(0xFFFF9800).copy(alpha = 0.85f)
+                                Color(0xFFB45309).copy(alpha = 0.92f)
                             },
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -458,7 +462,7 @@ fun StoryCardGrid(
                         color = Color.Black.copy(alpha = 0.6f),
                     ) {
                         Text(
-                            text = "${story.totalChapters} ch",
+                            text = "${story.totalChapters} chương",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),

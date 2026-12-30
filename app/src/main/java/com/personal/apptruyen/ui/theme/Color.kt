@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 
 // ─── Primary palette ─── Warm amber/gold for reading app
 val Primary = Color(0xFFD4A574)
+val PrimaryLightAccessible = Color(0xFF8B5000)
 val OnPrimary = Color(0xFFFFFFFF)
 val PrimaryContainer = Color(0xFFF5E6D3)
 val OnPrimaryContainer = Color(0xFF3E2723)
@@ -29,6 +30,16 @@ val OnTertiaryContainer = Color(0xFF1B5E20)
 // ─── Error ───
 val Error = Color(0xFFBA1A1A)
 val OnError = Color(0xFFFFFFFF)
+val ErrorDark = Color(0xFFFFB4AB)
+val OnErrorDark = Color(0xFF690005)
+
+// ─── Surface Variant / Outline / Container tokens (WCAG AA) ───
+val OnSurfaceVariantLight = Color(0xFF51443B)
+val OnSurfaceVariantDark = Color(0xFFD5C3B5)
+val OutlineVariantLight = Color(0xFFD7C3B5)
+val OutlineVariantDark = Color(0xFF51443B)
+val SurfaceContainerHighLight = Color(0xFFF2E6DA)
+val SurfaceContainerHighDark = Color(0xFF2D261E)
 
 // ─── Background & Surface — Light ───
 val BackgroundLight = Color(0xFFFFFBF5)
@@ -60,6 +71,8 @@ val GradientWarmEnd = Color(0xFFC17900)
 val GradientDarkStart = Color(0xFF2C1810)
 val GradientDarkEnd = Color(0xFF1A1A2E)
 val GradientAccent = Color(0xFFFFB347)
+val GradientAboutStart = Color(0xFF8B5000)
+val GradientAboutEnd = Color(0xFF5D3300)
 
 // ─── Shimmer ───
 val ShimmerBaseLight = Color(0xFFF0E6DA)

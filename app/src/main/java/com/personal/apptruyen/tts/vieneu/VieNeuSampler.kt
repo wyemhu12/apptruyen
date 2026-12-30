@@ -39,6 +39,8 @@ class RepetitionHistory(
         token: Int,
     ): Boolean = token in 0 until vocabSize && counts[codebook][token] > 0
 
+    internal fun countsFor(codebook: Int): IntArray = counts[codebook]
+
     fun activeTokens(codebook: Int): IntArray {
         val freq = counts[codebook]
         var count = 0
@@ -65,6 +67,38 @@ class RepetitionHistory(
 
     companion object {
         const val DEFAULT_WINDOW = 64
+    }
+}
+
+/**
+ * Reusable scratch arrays for [VieNeuSampler.sampleWithCounts] eliminating per-codebook heap churn
+ * (16 codebooks x ~17.5 frames/s = 280 sampling calls/s at 1.4x speed).
+ */
+class SamplerScratch(
+    initialVocabSize: Int = 1024,
+    initialTopK: Int = 25,
+) {
+    internal var work: FloatArray = FloatArray(initialVocabSize.coerceAtLeast(1))
+        private set
+    internal var topIdx: IntArray = IntArray(initialTopK.coerceAtLeast(1))
+        private set
+    internal var topVal: FloatArray = FloatArray(initialTopK.coerceAtLeast(1))
+        private set
+    internal var probs: DoubleArray = DoubleArray(initialTopK.coerceAtLeast(1))
+        private set
+
+    internal fun ensureCapacity(
+        vocabSize: Int,
+        topK: Int,
+    ) {
+        if (work.size < vocabSize) {
+            work = FloatArray(vocabSize)
+        }
+        if (topIdx.size < topK) {
+            topIdx = IntArray(topK)
+            topVal = FloatArray(topK)
+            probs = DoubleArray(topK)
+        }
     }
 }
 
@@ -162,7 +196,40 @@ object VieNeuSampler {
     }
 
     /**
-     * Computes `outLogits[r] = dot(vec, matrix[r, :])` for `r in 0 until numRows`.
+     * Zero-allocation single-row embedding matching [embedRows] for per-step decode input.
+     */
+    fun embedRowInto(
+        row: IntArray,
+        textEmb: FloatArray,
+        audioEmb: Array<FloatArray>,
+        hiddenSize: Int,
+        numQuantizers: Int,
+        audioPadTokenId: Int,
+        speakerAnchor: FloatArray?,
+        out: FloatArray,
+    ) {
+        val textOffset = row[0] * hiddenSize
+        System.arraycopy(textEmb, textOffset, out, 0, hiddenSize)
+        for (ch in 0 until numQuantizers) {
+            val code = row[ch + 1]
+            if (code != audioPadTokenId) {
+                val embTable = audioEmb[ch]
+                val codeOffset = code * hiddenSize
+                for (h in 0 until hiddenSize) {
+                    out[h] += embTable[codeOffset + h]
+                }
+            }
+        }
+        if (speakerAnchor != null) {
+            for (h in 0 until hiddenSize) {
+                out[h] += speakerAnchor[h]
+            }
+        }
+    }
+
+    /**
+     * Computes `outLogits[r] = dot(vec, matrix[r, :])` for `r in 0 until numRows`,
+     * using 4 independent float accumulators to break serial FMA dependency chains on ARM64.
      */
     fun matVecTranspose(
         vec: FloatArray,
@@ -171,19 +238,22 @@ object VieNeuSampler {
         cols: Int,
         outLogits: FloatArray,
     ) {
+        val limit = cols - 3
         for (r in 0 until numRows) {
             val base = r * cols
-            var acc = 0f
+            var acc0 = 0f
+            var acc1 = 0f
+            var acc2 = 0f
+            var acc3 = 0f
             var c = 0
-            val limit = cols - 3
             while (c < limit) {
-                acc +=
-                    vec[c] * matrix[base + c] +
-                    vec[c + 1] * matrix[base + c + 1] +
-                    vec[c + 2] * matrix[base + c + 2] +
-                    vec[c + 3] * matrix[base + c + 3]
+                acc0 += vec[c] * matrix[base + c]
+                acc1 += vec[c + 1] * matrix[base + c + 1]
+                acc2 += vec[c + 2] * matrix[base + c + 2]
+                acc3 += vec[c + 3] * matrix[base + c + 3]
                 c += 4
             }
+            var acc = (acc0 + acc1) + (acc2 + acc3)
             while (c < cols) {
                 acc += vec[c] * matrix[base + c]
                 c += 1
@@ -192,10 +262,16 @@ object VieNeuSampler {
         }
     }
 
-    fun argmax(logits: FloatArray): Int {
+    fun argmax(logits: FloatArray): Int = argmax(logits, logits.size)
+
+    fun argmax(
+        logits: FloatArray,
+        length: Int,
+    ): Int {
+        val bound = minOf(length, logits.size)
         var bestIdx = 0
         var bestVal = Float.NEGATIVE_INFINITY
-        for (i in logits.indices) {
+        for (i in 0 until bound) {
             val v = logits[i]
             if (v > bestVal) {
                 bestVal = v
@@ -203,6 +279,125 @@ object VieNeuSampler {
             }
         }
         return bestIdx
+    }
+
+    /**
+     * Zero-allocation counterpart to [sample] taking direct frequency counts from [RepetitionHistory.countsFor]
+     * and reusable [SamplerScratch]. Numerically identical to [sample] across greedy and nucleus paths.
+     */
+    fun sampleWithCounts(
+        logits: FloatArray,
+        scratch: SamplerScratch,
+        temperature: Float = 0.8f,
+        topK: Int = 25,
+        topP: Float = 0.95f,
+        repetitionPenalty: Float = 1.2f,
+        penalizedCounts: IntArray? = null,
+        random: Random = Random.Default,
+    ): Int {
+        val vSize = logits.size
+        require(vSize > 0) { "logits must not be empty" }
+
+        val k = if (topK in 1 until vSize) topK else vSize
+        scratch.ensureCapacity(vSize, k)
+        val work = scratch.work
+        System.arraycopy(logits, 0, work, 0, vSize)
+
+        if (abs(repetitionPenalty - 1.0f) > 1e-6f && penalizedCounts != null) {
+            val bound = minOf(vSize, penalizedCounts.size)
+            for (idx in 0 until bound) {
+                if (penalizedCounts[idx] > 0) {
+                    val v = work[idx]
+                    work[idx] = if (v < 0f) v * repetitionPenalty else v / repetitionPenalty
+                }
+            }
+        }
+
+        if (temperature <= 0f) {
+            return argmax(work, vSize)
+        }
+
+        val invTemp = 1.0f / temperature
+        for (i in 0 until vSize) {
+            work[i] *= invTemp
+        }
+
+        val topIdx = scratch.topIdx
+        val topVal = scratch.topVal
+        for (i in 0 until k) {
+            topVal[i] = Float.NEGATIVE_INFINITY
+        }
+        var filled = 0
+        for (i in 0 until vSize) {
+            val score = work[i]
+            if (filled < k) {
+                var pos = filled
+                while (pos > 0 && score > topVal[pos - 1]) {
+                    topVal[pos] = topVal[pos - 1]
+                    topIdx[pos] = topIdx[pos - 1]
+                    pos -= 1
+                }
+                topVal[pos] = score
+                topIdx[pos] = i
+                filled += 1
+            } else if (score > topVal[k - 1]) {
+                var pos = k - 1
+                while (pos > 0 && score > topVal[pos - 1]) {
+                    topVal[pos] = topVal[pos - 1]
+                    topIdx[pos] = topIdx[pos - 1]
+                    pos -= 1
+                }
+                topVal[pos] = score
+                topIdx[pos] = i
+            }
+        }
+
+        val maxLogit = topVal[0]
+        val probs = scratch.probs
+        var probSum = 0.0
+        for (i in 0 until k) {
+            val e = exp((topVal[i] - maxLogit).toDouble())
+            probs[i] = e
+            probSum += e
+        }
+        if (probSum <= 0.0 || !probSum.isFinite()) {
+            return topIdx[0]
+        }
+        for (i in 0 until k) {
+            probs[i] /= probSum
+        }
+
+        var keptCount = k
+        if (topP > 0f && topP < 1.0f) {
+            var cumSum = 0.0
+            var keptSum = 0.0
+            keptCount = 0
+            for (i in 0 until k) {
+                val p = probs[i]
+                if (cumSum < topP.toDouble() || i == 0) {
+                    keptSum += p
+                    keptCount = i + 1
+                } else {
+                    break
+                }
+                cumSum += p
+            }
+            if (keptSum > 0.0) {
+                for (i in 0 until keptCount) {
+                    probs[i] /= keptSum
+                }
+            }
+        }
+
+        val r = random.nextDouble()
+        var acc = 0.0
+        for (i in 0 until keptCount) {
+            acc += probs[i]
+            if (r <= acc) {
+                return topIdx[i]
+            }
+        }
+        return topIdx[keptCount - 1]
     }
 
     /**

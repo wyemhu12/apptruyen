@@ -10,6 +10,7 @@ import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.tts.TtsVoiceOption
 import com.personal.apptruyen.tts.vieneu.VieNeuModelDownloadState
 import com.personal.apptruyen.tts.vieneu.VieNeuVoiceEntry
+import com.personal.apptruyen.ui.reader.ReaderViewModel
 import com.personal.apptruyen.util.TextReplacementHelper
 import com.personal.apptruyen.util.TextReplacementItem
 import kotlinx.collections.immutable.ImmutableList
@@ -76,6 +77,9 @@ data class SettingsState(
     val vieNeuVoices: ImmutableList<VieNeuVoiceEntry> = persistentListOf(),
     val isNativeSeaG2pAvailable: Boolean = false,
     val fontSize: Float = 18f,
+    val fontFamily: ReaderViewModel.ReaderFontFamily = ReaderViewModel.ReaderFontFamily.NOTO_SERIF,
+    val lineSpacing: Float = 1.6f,
+    val autoScrollSpeed: Int = 3,
     val theme: ReaderThemeOption = ReaderThemeOption.LIGHT,
     val appThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val dynamicColor: Boolean = true,
@@ -118,6 +122,12 @@ internal fun buildSettingsState(
         vieNeuVoices = vieNeuVoices.toImmutableList(),
         isNativeSeaG2pAvailable = isNativeSeaG2pAvailable,
         fontSize = prefs[SettingsKeys.FONT_SIZE] ?: 18f,
+        fontFamily =
+            ReaderViewModel.ReaderFontFamily.entries.getOrElse(
+                prefs.getIntSafe(SettingsKeys.FONT_FAMILY, 0),
+            ) { ReaderViewModel.ReaderFontFamily.NOTO_SERIF },
+        lineSpacing = (prefs[SettingsKeys.LINE_SPACING] ?: 1.6f).coerceIn(1.2f, 2.2f),
+        autoScrollSpeed = prefs.getIntSafe(SettingsKeys.AUTO_SCROLL_SPEED, 3).coerceIn(1, 10),
         theme = ReaderThemeOption.fromValue(prefs.getIntSafe(SettingsKeys.THEME, 0)),
         appThemeMode = AppThemeMode.fromValue(prefs.getIntSafe(SettingsKeys.APP_THEME_MODE, 0)),
         dynamicColor = prefs[SettingsKeys.DYNAMIC_COLOR] ?: true,

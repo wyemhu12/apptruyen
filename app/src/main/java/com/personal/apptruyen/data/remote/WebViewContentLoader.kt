@@ -43,12 +43,28 @@ class WebViewContentLoader
                     "wikicv.net",
                 )
 
+            private val VALID_HOST_LABEL_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
+            fun isAllowedUrl(
+                url: String?,
+                allowedDomains: Collection<String> = ALLOWED_DOMAINS,
+            ): Boolean {
+                if (url.isNullOrBlank()) return false
+                val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+                if (!uri.scheme.equals("https", ignoreCase = true)) return false
+                if (uri.rawUserInfo != null) return false
+                return isAllowedDomain(uri.host, allowedDomains)
+            }
+
             fun isAllowedDomain(
                 host: String?,
                 allowedDomains: Collection<String> = ALLOWED_DOMAINS,
             ): Boolean {
-                val normalizedHost = host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
-                if (normalizedHost.isEmpty()) return false
+                val raw = host?.trim()?.lowercase(Locale.ROOT) ?: return false
+                if (raw.isEmpty()) return false
+                val normalizedHost = if (raw.endsWith('.')) raw.dropLast(1) else raw
+                if (normalizedHost.isEmpty() || normalizedHost.length > 253) return false
+                if (!normalizedHost.split('.').all { VALID_HOST_LABEL_REGEX.matches(it) }) return false
                 return allowedDomains.any { domain ->
                     val normalizedDomain = domain.trim().lowercase(Locale.ROOT).trimEnd('.')
                     normalizedDomain.isNotEmpty() &&
@@ -103,9 +119,8 @@ class WebViewContentLoader
         @SuppressLint("SetJavaScriptEnabled")
         suspend fun loadContent(url: String): String? =
             withContext(Dispatchers.Main) {
-                val initialHost = runCatching { URI(url).host }.getOrNull()
-                if (!isAllowedDomain(initialHost, ALLOWED_DOMAINS)) {
-                    Timber.w("%s: Blocked initial URL outside allowed domains: %s", TAG, initialHost)
+                if (!isAllowedUrl(url, ALLOWED_DOMAINS)) {
+                    Timber.w("%s: Blocked initial URL (must be https on allowed domain): %s", TAG, runCatching { URI(url).host }.getOrNull())
                     return@withContext null
                 }
 
@@ -116,6 +131,8 @@ class WebViewContentLoader
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         settings.blockNetworkImage = true // Don't load images → faster
                         settings.userAgentString = BaseScraper.DEFAULT_MOBILE_UA // M3: Reuse shared constant
                     }
@@ -137,7 +154,7 @@ class WebViewContentLoader
                         override fun shouldOverrideUrlLoading(
                             view: WebView,
                             request: WebResourceRequest,
-                        ): Boolean = !isAllowedDomain(request.url?.host, ALLOWED_DOMAINS)
+                        ): Boolean = !isAllowedUrl(request.url?.toString(), ALLOWED_DOMAINS)
 
                         override fun onPageFinished(
                             view: WebView?,

@@ -418,6 +418,7 @@ export function checkPlanWriteGuard({
         code: "CRITIC_PASS_REQUIRED",
         reason:
           "[CRITIC_PASS_REQUIRED] High-risk plan requires Independent Critic Pass (Awaiting Critic -> fresh @reviewer CRITIC_VERDICT: AGREE) before approval.",
+        simulatedContent: afterContent,
       };
     }
 
@@ -427,6 +428,7 @@ export function checkPlanWriteGuard({
         code: "CRITIC_VERDICT_MISSING",
         reason:
           "[CRITIC_VERDICT_MISSING] Plan is Awaiting Critic but no CRITIC_VERDICT: AGREE was found after the last [AWAITING_CRITIC] marker.",
+        simulatedContent: afterContent,
       };
     }
 
@@ -434,6 +436,7 @@ export function checkPlanWriteGuard({
       decision: "ask",
       code: "PRE_APPROVED_GUARD",
       reason: "Single-Step Pre-Approved Guard: plan approval requires User confirmation.",
+      simulatedContent: afterContent,
     };
   }
 
@@ -452,10 +455,28 @@ export function getLatestPlanState(repoRoot) {
     };
   }
 
-  const planFiles = fs
-    .readdirSync(plansDir)
-    .filter((f) => f.toLowerCase().endsWith(".md") && f.toLowerCase() !== "readme.md")
-    .sort();
+  const activeDir = path.join(plansDir, "active");
+  const activeEntries = fs.existsSync(activeDir)
+    ? fs
+        .readdirSync(activeDir)
+        .filter((f) => {
+          const lower = f.toLowerCase();
+          return lower.endsWith(".md") && lower !== "readme.md" && lower !== "index.md";
+        })
+        .sort()
+    : [];
+
+  const scanDir = activeEntries.length > 0 ? activeDir : plansDir;
+  const planFiles =
+    activeEntries.length > 0
+      ? activeEntries
+      : fs
+          .readdirSync(plansDir)
+          .filter((f) => {
+            const lower = f.toLowerCase();
+            return lower.endsWith(".md") && lower !== "readme.md" && lower !== "index.md";
+          })
+          .sort();
 
   if (planFiles.length === 0) {
     return {
@@ -472,7 +493,7 @@ export function getLatestPlanState(repoRoot) {
   const blockingPlans = [];
 
   for (const fileName of planFiles) {
-    const content = fs.readFileSync(path.join(plansDir, fileName), "utf8");
+    const content = fs.readFileSync(path.join(scanDir, fileName), "utf8");
     if (isClosed(content)) {
       continue;
     }

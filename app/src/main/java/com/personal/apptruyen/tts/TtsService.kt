@@ -225,10 +225,7 @@ class TtsService : MediaSessionService() {
                         ttsPlayer.updateDeviceVolume(curVol, maxVol)
                     }
                 },
-                isScreenOff = {
-                    val pm = getSystemService(POWER_SERVICE) as? PowerManager
-                    pm != null && !pm.isInteractive
-                },
+                isScreenOff = { isScreenCurrentlyOff() },
                 isSessionActive = { TtsPocketModePolicy.isSessionActive(stateMachine.state) },
                 isFeatureEnabled = { isVolumeDoublePressEnabled },
                 onHapticFeedback = { hapticFeedbackHelper.vibrateDoublePressFeedback() },
@@ -283,12 +280,17 @@ class TtsService : MediaSessionService() {
         startId: Int,
     ): Int {
         super.onStartCommand(intent, flags, startId)
-        return START_STICKY
+        if (intent == null && paragraphs.isEmpty() && !stateMachine.isActiveOrBuffering) {
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        mediaButtonHandler.removeCallbacksAndMessages(null)
+        stateMachine.onStopRequested()
         serviceScope.cancel()
-        mediaButtonHandler.removeCallbacks(mediaButtonRunnable)
         if (::volumeController.isInitialized) {
             volumeController.reset()
         }
@@ -314,6 +316,9 @@ class TtsService : MediaSessionService() {
         systemBackend?.shutdown()
         systemBackend = null
         activeBackend = null
+        // Clear handlers a second time in case a backend binder thread posted during shutdown
+        mainHandler.removeCallbacksAndMessages(null)
+        mediaButtonHandler.removeCallbacksAndMessages(null)
         if (::vieNeuSynthesizer.isInitialized && ::seaG2pPhonemizer.isInitialized && ::appScope.isInitialized) {
             val synthGen = vieNeuSynthesizer.currentLoadGeneration()
             val g2pGen = seaG2pPhonemizer.currentSessionGeneration()
@@ -446,7 +451,7 @@ class TtsService : MediaSessionService() {
                     )
                     return
                 }
-                val player = AudioTrackStreamPlayer()
+                val player = AudioTrackStreamPlayer(isScreenOffProvider = { isScreenCurrentlyOff() })
                 audioTrackStreamPlayer = player
                 val backend =
                     VieNeuTtsBackend(
@@ -455,6 +460,7 @@ class TtsService : MediaSessionService() {
                         phonemizer = seaG2pPhonemizer,
                         audioPlayer = player,
                         serviceScope = serviceScope,
+                        isScreenOffProvider = { isScreenCurrentlyOff() },
                     ).apply {
                         setCpuThreads(configuredCpuThreads)
                         setSpeed(initialSpeed)
@@ -463,6 +469,7 @@ class TtsService : MediaSessionService() {
                     }
                 vieNeuBackend = backend
                 activeBackend = backend
+                syncSilentPlayerState()
                 backend.initialize(callbacks)
             }
             TtsEngineMode.SYSTEM -> {
@@ -822,7 +829,7 @@ class TtsService : MediaSessionService() {
                     )
                 acquireWakeLock()
                 requestAudioFocus()
-                startSilentPlayer()
+                syncSilentPlayerState()
                 syncPlayerState()
                 mainHandler.post {
                     if (_state.value.isPlaying && stateMachine.state == TtsPlaybackStateMachine.State.Playing) {
@@ -836,7 +843,7 @@ class TtsService : MediaSessionService() {
         _state.value = _state.value.copy(currentParagraph = currentIndex, isPlaying = true, isPaused = false)
         acquireWakeLock()
         requestAudioFocus()
-        startSilentPlayer()
+        syncSilentPlayerState()
         syncPlayerState()
         speakCurrent()
     }
@@ -983,7 +990,7 @@ class TtsService : MediaSessionService() {
             _state.value = _state.value.copy(currentParagraph = currentIndex, isPlaying = true, isPaused = false)
             acquireWakeLock()
             requestAudioFocus()
-            startSilentPlayer()
+            syncSilentPlayerState()
             syncPlayerState()
             speakCurrent()
         }
@@ -1021,6 +1028,15 @@ class TtsService : MediaSessionService() {
     }
 
     // ============ Silent Player ============
+
+    private fun syncSilentPlayerState() {
+        val mode = activeBackend?.mode ?: _state.value.activeEngineMode
+        if (TtsPocketModePolicy.shouldRunSilentPlayer(mode, stateMachine.state)) {
+            startSilentPlayer()
+        } else {
+            stopSilentPlayer()
+        }
+    }
 
     private fun startSilentPlayer() {
         if (silentPlayer != null) return
@@ -1235,6 +1251,7 @@ class TtsService : MediaSessionService() {
                 subtitle = subtitle,
             )
             refreshPocketMode()
+            syncSilentPlayerState()
         } catch (e: Exception) {
             Timber.w(e, "Failed to update Media3 player state")
         }
@@ -1245,8 +1262,7 @@ class TtsService : MediaSessionService() {
         flags: Int,
     ) {
         if (!::volumeController.isInitialized) return
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        val screenOff = pm != null && !pm.isInteractive
+        val screenOff = isScreenCurrentlyOff()
         val sessionActive = TtsPocketModePolicy.isSessionActive(stateMachine.state)
         val handled = volumeController.onVolumeKeyPressed(direction, flags)
         Timber.d(
@@ -1259,10 +1275,14 @@ class TtsService : MediaSessionService() {
         )
     }
 
+    private fun isScreenCurrentlyOff(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager
+        return pm != null && !pm.isInteractive
+    }
+
     private fun refreshPocketMode() {
         if (!::ttsPlayer.isInitialized) return
-        val pm = getSystemService(POWER_SERVICE) as? PowerManager
-        val isScreenOff = pm != null && !pm.isInteractive
+        val isScreenOff = isScreenCurrentlyOff()
         val shouldEnablePocket =
             TtsPocketModePolicy.shouldEnablePocketMode(
                 isScreenOff = isScreenOff,

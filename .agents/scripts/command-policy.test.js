@@ -96,3 +96,53 @@ test("tokenizeCommand permits '*' only in unquoted non-URL tokens and rejects mi
   assert.equal(tokenizeCommand("curl.exe -q -s https://sstruyen.pics/*"), null);
   assert.equal(tokenizeCommand('foo a"b"'), null);
 });
+
+test("TC-1A-01: enforces quoted read-cmdlet path checks, Select-String named/positional rules, BatBadBut Gradle values, and comma secrets", () => {
+  const allowed = [
+    'Get-Content "docs/architecture.md"',
+    'Select-String -Pattern "foo" "docs/architecture.md"',
+    'Select-String -Pattern "foo" -Path "docs/architecture.md"',
+    'Select-String -LiteralPath "docs/architecture.md" -Pattern "foo"',
+  ];
+  for (const cmd of allowed) {
+    const res = evaluateCommand(cmd, { isPlanApproved: false, repoRoot: REPO_ROOT });
+    assert.equal(res.decision, "allow", `Expected allow for: ${cmd} (got ${res.decision}: ${res.reason})`);
+  }
+
+  const asked = [
+    'Get-Content "C:\\Windows\\win.ini"',
+    'Get-Content "..\\outside.txt"',
+    'Get-Content "docs/architecture.md" "C:\\Windows\\win.ini"',
+    'Select-String "foo" "C:\\Windows\\win.ini"',
+    'Select-String -Pattern "foo" "..\\outside.txt"',
+    'Select-String -Pattern "foo" -Path "..\\outside.txt"',
+    'Select-String -Pattern "foo"',
+    'Get-ChildItem -Filter "..foo"',
+    'Get-Content -Pattern "foo" "docs/architecture.md"',
+    'Get-Content "C:relative.txt"',
+    '.\\gradlew.bat testDebugUnitTest --tests "Foo^bar"',
+    '.\\gradlew.bat testDebugUnitTest --tests "Foo%OS%"',
+    '.\\gradlew.bat testDebugUnitTest --tests "Foo!OS!"',
+    '.\\gradlew.bat testDebugUnitTest --tests "Foo,bar"',
+    '.\\gradlew.bat testDebugUnitTest --tests " -x"',
+    '.\\gradlew.bat testDebugUnitTest --tests " assembleRelease"',
+    '.\\gradlew.bat "testDebugUnitTest"',
+    '".\\gradlew.bat" testDebugUnitTest',
+  ];
+  for (const cmd of asked) {
+    const res = evaluateCommand(cmd, { isPlanApproved: true, repoRoot: REPO_ROOT });
+    assert.equal(res.decision, "ask", `Expected ask for: ${cmd} (got ${res.decision}: ${res.reason})`);
+  }
+
+  const denied = [
+    'Get-Content "foo,.env"',
+    "Get-Content a,.env.local",
+    'Get-Content "foo,secret.pem"',
+    'Get-Content "foo,google-services.json"',
+    'Get-Content "foo,id_rsa"',
+  ];
+  for (const cmd of denied) {
+    const res = evaluateCommand(cmd, { isPlanApproved: true, repoRoot: REPO_ROOT });
+    assert.equal(res.decision, "deny", `Expected deny for secret command: ${cmd} (got ${res.decision}: ${res.reason})`);
+  }
+});

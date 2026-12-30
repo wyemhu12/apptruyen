@@ -20,6 +20,7 @@ import com.personal.apptruyen.tts.TtsManager
 import com.personal.apptruyen.tts.TtsService
 import com.personal.apptruyen.tts.TtsVoiceOption
 import com.personal.apptruyen.tts.vieneu.IVieNeuModelManager
+import com.personal.apptruyen.ui.reader.ReaderViewModel
 import com.personal.apptruyen.util.CrashHandler
 import com.personal.apptruyen.util.TextReplacementHelper
 import com.personal.apptruyen.util.TextReplacementItem
@@ -115,7 +116,9 @@ class SettingsViewModel
                 }
             }
             loadInstalledSystemEngines()
-            vieNeuModelManager.refreshStatus()
+            viewModelScope.launch {
+                vieNeuModelManager.refreshStatusAsync()
+            }
             viewModelScope.launch {
                 dataStore.data
                     .map { SettingsKeys.sanitizeSystemTtsEngine(it[SettingsKeys.TTS_SYSTEM_ENGINE]) }
@@ -222,6 +225,12 @@ class SettingsViewModel
         fun setTtsVolumeDoublePressEnabled(enabled: Boolean) = editPrefs { it[SettingsKeys.TTS_VOLUME_DOUBLE_PRESS_ENABLED] = enabled }
 
         fun setFontSize(size: Float) = editPrefs { it[SettingsKeys.FONT_SIZE] = size }
+
+        fun setFontFamily(family: ReaderViewModel.ReaderFontFamily) = editPrefs { it[SettingsKeys.FONT_FAMILY] = family.ordinal }
+
+        fun setLineSpacing(spacing: Float) = editPrefs { it[SettingsKeys.LINE_SPACING] = spacing.coerceIn(1.2f, 2.2f) }
+
+        fun setAutoScrollSpeed(speed: Int) = editPrefs { it[SettingsKeys.AUTO_SCROLL_SPEED] = speed.coerceIn(1, 10) }
 
         fun setTheme(theme: ReaderThemeOption) = editPrefs { it[SettingsKeys.THEME] = theme.value }
 

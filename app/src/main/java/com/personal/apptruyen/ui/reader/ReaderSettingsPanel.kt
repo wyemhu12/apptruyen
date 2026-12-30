@@ -1,15 +1,43 @@
 package com.personal.apptruyen.ui.reader
 
-import androidx.compose.animation.*
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -17,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import com.personal.apptruyen.tts.TtsEngineMode
 import com.personal.apptruyen.tts.TtsVoiceOption
 import com.personal.apptruyen.ui.components.TextReplacementSummarySection
-import com.personal.apptruyen.ui.theme.*
 import com.personal.apptruyen.util.StoryTtsEndSkipConfig
 import com.personal.apptruyen.util.TextReplacementItem
 import kotlinx.collections.immutable.ImmutableList
@@ -33,11 +60,10 @@ internal fun ReaderSettingsPanel(
     autoFormatEnabled: Boolean,
     lineSpacing: Float,
     brightness: Float,
+    isSystemBrightness: Boolean = false,
     fontFamily: ReaderViewModel.ReaderFontFamily,
-    // Per-story text replacement
     storyReplacementsEnabled: Boolean,
     storyReplacements: ImmutableList<TextReplacementItem>,
-    // Auto-scroll
     autoScrollEnabled: Boolean,
     autoScrollSpeed: Int,
     pokemonLookupEnabled: Boolean = true,
@@ -62,6 +88,7 @@ internal fun ReaderSettingsPanel(
     onRemoveStoryTtsCustomMarker: (String) -> Unit = {},
     onLineSpacingChange: (Float) -> Unit,
     onBrightnessChange: (Float) -> Unit,
+    onResetSystemBrightness: () -> Unit = {},
     onFontFamilyChange: (ReaderViewModel.ReaderFontFamily) -> Unit,
     onToggleStoryReplacements: () -> Unit,
     onAddStoryReplacement: (String, String, Boolean) -> Unit,
@@ -76,6 +103,8 @@ internal fun ReaderSettingsPanel(
         modifier =
             Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(16.dp),
         shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
@@ -91,7 +120,6 @@ internal fun ReaderSettingsPanel(
                     .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -115,228 +143,20 @@ internal fun ReaderSettingsPanel(
                 }
             }
 
-            // ═══════ Section 1: Hiển thị ═══════
-            Text(
-                "HIỂN THỊ",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp),
+            ReaderDisplaySettingsSection(
+                fontSize = fontSize,
+                theme = theme,
+                lineSpacing = lineSpacing,
+                brightness = brightness,
+                isSystemBrightness = isSystemBrightness,
+                fontFamily = fontFamily,
+                onFontSizeChange = onFontSizeChange,
+                onThemeChange = onThemeChange,
+                onLineSpacingChange = onLineSpacingChange,
+                onBrightnessChange = onBrightnessChange,
+                onResetSystemBrightness = onResetSystemBrightness,
+                onFontFamilyChange = onFontFamilyChange,
             )
-
-            // Font family picker
-            Column {
-                Text("Phông chữ", style = MaterialTheme.typography.labelLarge)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ReaderViewModel.ReaderFontFamily.entries.forEach { f ->
-                        val isSelected = fontFamily == f
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onFontFamilyChange(f) },
-                            label = {
-                                Text(
-                                    f.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            // Font size
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Cỡ chữ", style = MaterialTheme.typography.labelLarge)
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            text = "${fontSize.toInt()} sp",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Slider(
-                    value = fontSize,
-                    onValueChange = onFontSizeChange,
-                    valueRange = 12f..32f,
-                    steps = 9,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        "Aa",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "Aa",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Line Spacing
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Khoảng cách dòng", style = MaterialTheme.typography.labelLarge)
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            text = String.format("%.1fx", lineSpacing),
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Slider(
-                    value = lineSpacing,
-                    onValueChange = onLineSpacingChange,
-                    valueRange = 1.2f..2.2f,
-                    steps = 9,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Icon(
-                        Icons.Default.FormatLineSpacing,
-                        contentDescription = "Chật",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Icon(
-                        Icons.Default.FormatLineSpacing,
-                        contentDescription = "Rộng",
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Brightness
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Độ sáng", style = MaterialTheme.typography.labelLarge)
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            text = "${(brightness * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Slider(
-                    value = brightness,
-                    onValueChange = onBrightnessChange,
-                    valueRange = 0.01f..1f,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Icon(
-                        Icons.Default.BrightnessLow,
-                        contentDescription = "Tối",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Icon(
-                        Icons.Default.BrightnessHigh,
-                        contentDescription = "Sáng",
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Theme selection
-            Column {
-                Text("Giao diện", style = MaterialTheme.typography.labelLarge)
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    ReaderViewModel.ReaderTheme.entries.forEach { t ->
-                        val name =
-                            when (t) {
-                                ReaderViewModel.ReaderTheme.LIGHT -> "Sáng"
-                                ReaderViewModel.ReaderTheme.DARK -> "Tối"
-                                ReaderViewModel.ReaderTheme.SEPIA -> "Sepia"
-                            }
-                        val previewColors = rememberReaderThemeColors(t)
-                        val isSelected = theme == t
-
-                        Surface(
-                            onClick = { onThemeChange(t) },
-                            modifier =
-                                Modifier
-                                    .weight(1f)
-                                    .height(64.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            color = previewColors.backgroundColor,
-                            border =
-                                if (isSelected) {
-                                    BorderStroke(2.dp, previewColors.accentColor)
-                                } else {
-                                    null
-                                },
-                            tonalElevation = if (isSelected) 4.dp else 0.dp,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        "Aa",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = previewColors.textColor,
-                                    )
-                                    Text(
-                                        name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = previewColors.textColor.copy(alpha = 0.7f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
 
             // ═══════ Section 2: Công cụ ═══════
             HorizontalDivider(
@@ -350,7 +170,6 @@ internal fun ReaderSettingsPanel(
                 fontWeight = FontWeight.Bold,
             )
 
-            // Text replacement toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -370,7 +189,6 @@ internal fun ReaderSettingsPanel(
                 )
             }
 
-            // Auto format toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -390,7 +208,6 @@ internal fun ReaderSettingsPanel(
                 )
             }
 
-            // Copy mode toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -410,7 +227,6 @@ internal fun ReaderSettingsPanel(
                 )
             }
 
-            // Pokemon lookup toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -430,7 +246,6 @@ internal fun ReaderSettingsPanel(
                 )
             }
 
-            // TTS Voice Picker (UX-1)
             var voiceMenuExpanded by remember { mutableStateOf(false) }
             val voiceOptions =
                 remember(availableVoiceOptions, availableVoices) {
@@ -505,7 +320,6 @@ internal fun ReaderSettingsPanel(
                 }
             }
 
-            // TTS skip author note at end of chapter toggle
             TtsAuthorNoteSkipToggleRow(
                 enabled = ttsSkipAuthorNoteEnabled,
                 skippedParagraphCount = ttsSkippedParagraphCount,
@@ -576,7 +390,6 @@ internal fun ReaderSettingsPanel(
                 fontWeight = FontWeight.Bold,
             )
 
-            // Per-story toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -596,7 +409,6 @@ internal fun ReaderSettingsPanel(
                 )
             }
 
-            // Per-story replacements summary & dictionary dialog
             TextReplacementSummarySection(
                 items = storyReplacements,
                 isGlobal = false,
@@ -606,7 +418,6 @@ internal fun ReaderSettingsPanel(
                 onSendToGlobal = onSendToGlobal,
             )
 
-            // Info note
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -630,7 +441,6 @@ internal fun ReaderSettingsPanel(
                 }
             }
 
-            // ═══════ Section 4: Bỏ qua cuối chương (TTS) riêng cho truyện ═══════
             StoryTtsAuthorNoteSkipSection(
                 config = storyTtsEndSkipConfig,
                 onToggleEnabled = onToggleStoryTtsEndSkip,
